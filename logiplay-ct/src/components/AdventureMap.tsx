@@ -9,6 +9,7 @@ import {
   phaseMastery,
   worldMastery,
 } from '../game/adventure.ts';
+import { sessionSizeFor } from '../game/session.ts';
 import type { Challenge, CurriculumPhase, SkillTag } from '../game/types.ts';
 import { KISHO_META, PHASE_META, PILLAR_TAG_META } from '../game/types.ts';
 import AvatarFace from './AvatarFace.tsx';
@@ -292,6 +293,7 @@ export default function AdventureMap({
                               </div>
                               <span className="level-num">{globalNum}</span>
                               <span className="level-name">{c.title}</span>
+                              <span className="level-cases">{sessionSizeFor(c)} kasus</span>
                               <StarRow n={stars} />
                             </button>
                             {idx < visibleChallenges.length - 1 && (

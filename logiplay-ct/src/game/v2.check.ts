@@ -20,6 +20,7 @@ import {
   createDefaultProfile,
   domainRating,
   expectedSuccess,
+  noteAdaptiveServed,
   pickNextAdaptiveSkill,
   pickTargetDifficulty,
   ratingToRank,
@@ -39,6 +40,7 @@ import {
 } from './generator.ts';
 import { PHASE_ORDER, canReachMeasure, evalBalance, mechanicOf, validateChallenge } from './types.ts';
 import type { Challenge } from './types.ts';
+import { buildLevelSession, caseSignature, sessionSizeFor } from './session.ts';
 
 // ---------- Structured Learning Trajectory & One-Mechanic-Per-World Invariants ----------
 assert.equal(CHAPTERS.length, 3, 'three learning chapters');
@@ -293,6 +295,82 @@ for (let seed = 100; seed < 300; seed++) {
   ]);
   assert.equal(placed.placementDone, true);
   assert.equal(placed.skills['math-measure'].rating, 1200);
+
+  // Regression: NO 2-game ping-pong even when only 2 skills have 0 attempts (e.g. chart & measure)
+  let skewed = createDefaultProfile();
+  for (const s of Object.keys(skewed.skills) as (keyof typeof skewed.skills)[]) {
+    if (s !== 'math-measure' && s !== 'data-chart') {
+      skewed.skills[s] = { ...skewed.skills[s], attempts: 8, solved: 7, rating: 1020 };
+    }
+  }
+  // 1) Repeatedly entering & exiting adaptive mode without finishing still rotates across many skills
+  const previewSkills: string[] = [];
+  let previewProf = skewed;
+  for (let i = 0; i < 8; i++) {
+    const ch = generateAdaptiveChallenge(previewProf, { seed: 500 + i });
+    previewSkills.push(ch.skill);
+    previewProf = noteAdaptiveServed(previewProf, ch.skill);
+  }
+  assert.ok(
+    new Set(previewSkills).size >= 6,
+    `expected >= 6 distinct skills across 8 adaptive starts (no ping-pong), got ${previewSkills.join(', ')}`,
+  );
+  // 2) Completing 5 adaptive rounds with 3 stars rotates skills AND ramps difficulty up!
+  let rampProf = createDefaultProfile();
+  const rampDiffs: number[] = [];
+  const rampSkills: string[] = [];
+  for (let i = 0; i < 6; i++) {
+    const ch = generateAdaptiveChallenge(rampProf, { seed: 900 + i });
+    rampDiffs.push(ch.difficulty);
+    rampSkills.push(ch.skill);
+    rampProf = noteAdaptiveServed(rampProf, ch.skill);
+    rampProf = recordAttempt(
+      rampProf,
+      sig({ skill: ch.skill, challengeId: ch.id, difficulty: ch.difficulty, stars: 3 }),
+    ).profile;
+  }
+  assert.equal(
+    new Set(rampSkills).size,
+    6,
+    `6 consecutive adaptive rounds must be 6 distinct skills, got ${rampSkills.join(', ')}`,
+  );
+  assert.ok(
+    rampDiffs[5] >= rampDiffs[0] + 150,
+    `adaptive difficulty should visibly scale up across wins: ${rampDiffs.join(' -> ')}`,
+  );
+}
+
+// ---------- Multi-case session engine: ALL 56 levels x first play + replay ----------
+{
+  let totalCasesChecked = 0;
+  let freshReplays = 0;
+  for (const c of ALL_CHALLENGES) {
+    const expectedLen = sessionSizeFor(c);
+    assert.ok(expectedLen >= 2 && expectedLen <= 6, `${c.id} has 2..6 cases`);
+
+    const s0 = buildLevelSession(c, 0);
+    const s1 = buildLevelSession(c, 1);
+    assert.equal(s0.length, expectedLen, `${c.id} session 0 length`);
+    assert.equal(s1.length, expectedLen, `${c.id} session 1 length`);
+    assert.equal(s0[0].id, c.id, `${c.id} first play starts with curated intro`);
+
+    for (const v of [...s0, ...s1]) {
+      const errs = validateChallenge(v);
+      assert.equal(errs.length, 0, `${c.id} variant ${v.id}: ${errs.join('; ')}`);
+      assert.equal(
+        mechanicOf(v),
+        mechanicOf(c),
+        `${c.id} variant kept same mechanic (${mechanicOf(v)} === ${mechanicOf(c)})`,
+      );
+      totalCasesChecked++;
+    }
+
+    const sig0 = s0.map(caseSignature).join('|');
+    const sig1 = s1.map(caseSignature).join('|');
+    if (sig0 !== sig1) freshReplays++;
+  }
+  assert.ok(totalCasesChecked >= 400, `checked ${totalCasesChecked} generated session cases`);
+  assert.ok(freshReplays >= 50, `expected fresh replay variety, got ${freshReplays}/${ALL_CHALLENGES.length}`);
 }
 
 console.log('v2 checks passed');

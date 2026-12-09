@@ -3,19 +3,26 @@ import type { Block, FunctionTable, RunResult } from './game/engine.ts';
 import { runProgram, starsFor } from './game/engine.ts';
 import { totalProgramBlocks } from './game/program.ts';
 import type { Guardrail, PlayerSkillProfile } from './game/adaptive.ts';
-import { applyPlacement, ratingToRank, recordAttempt } from './game/adaptive.ts';
+import {
+  applyPlacement,
+  noteAdaptiveServed,
+  ratingToRank,
+  recordAttempt,
+} from './game/adaptive.ts';
 import { generateAdaptiveChallenge } from './game/generator.ts';
 import {
   ALL_CHALLENGES,
-  BADGES,
   PLACEMENT_CHALLENGES,
   worldOf,
 } from './game/adventure.ts';
+import { buildLevelSession } from './game/session.ts';
 import type { Challenge, SkillTag } from './game/types.ts';
 import { PHASE_META } from './game/types.ts';
 import {
+  bumpLevelPlayCount,
   getAccessory,
   getAvatar,
+  getLevelPlayCount,
   getSoundEnabled,
   loadProgress,
   loadSkillProfile,
@@ -25,7 +32,6 @@ import {
   setAvatar,
   setSoundEnabled,
 } from './game/storage.ts';
-import { enqueueAndSync, flushPending, pullProgress } from './game/api.ts';
 import { useSpeech } from './hooks/useSpeech.ts';
 import { useSound } from './hooks/useSound.ts';
 import AdventureMap from './components/AdventureMap.tsx';
@@ -38,6 +44,7 @@ import BalanceGame from './components/BalanceGame.tsx';
 import PatternGame from './components/PatternGame.tsx';
 import LogicGame from './components/LogicGame.tsx';
 import MathDataGame from './components/MathDataGame.tsx';
+import SuccessModal from './components/SuccessModal.tsx';
 
 type SessionMode = 'world' | 'adaptive' | 'placement';
 type AdaptiveBranch = 'bridge' | 'core' | 'stretch';
@@ -49,18 +56,6 @@ interface SuccessMeta {
   newBadges: string[];
   guardrail: Guardrail;
   placementSummary?: string;
-}
-
-function StarRow({ n }: { n: number }) {
-  return (
-    <span className="stars">
-      {[1, 2, 3].map((i) => (
-        <span key={i} className={i <= n ? 'star on' : 'star'}>
-          ★
-        </span>
-      ))}
-    </span>
-  );
 }
 
 const BREAK_REMINDER_MS = 20 * 60 * 1000;
@@ -77,6 +72,16 @@ export default function App() {
   const [adaptiveBranch, setAdaptiveBranch] = useState<AdaptiveBranch>('core');
   const [adaptiveSkillFilter, setAdaptiveSkillFilter] = useState<SkillTag | undefined>(undefined);
   const [challenge, setChallenge] = useState<Challenge>(ALL_CHALLENGES[0]);
+
+  // Multi-case session state (each level runs 2–6 varied cases, fresh on every replay)
+  const [sessionBase, setSessionBase] = useState<Challenge>(ALL_CHALLENGES[0]);
+  const [sessionCases, setSessionCases] = useState<Challenge[]>([ALL_CHALLENGES[0]]);
+  const [caseIdx, setCaseIdx] = useState(0);
+  const [sessionWrongs, setSessionWrongs] = useState(0);
+  const [sessionHints, setSessionHints] = useState(0);
+  const [sessionMinStars, setSessionMinStars] = useState(3);
+  const [caseToast, setCaseToast] = useState<string | null>(null);
+  const caseTimerRef = useRef<number | null>(null);
 
   // Placement state
   const [placementIdx, setPlacementIdx] = useState(0);
@@ -113,12 +118,23 @@ export default function App() {
     sfx.stopAll();
   }, [stopSpeech, sfx]);
 
+  const clearCaseTimer = useCallback(() => {
+    if (caseTimerRef.current !== null) {
+      window.clearTimeout(caseTimerRef.current);
+      caseTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => () => clearCaseTimer(), [clearCaseTimer]);
+
   const exitToMap = useCallback(() => {
+    clearCaseTimer();
     stopAudio();
+    setCaseToast(null);
     setPlaying(false);
     setShowSuccess(false);
     setView('map');
-  }, [stopAudio]);
+  }, [clearCaseTimer, stopAudio]);
 
   // Bulletproof guard: leaving play screen always silences all narration & SFX.
   useEffect(() => {
@@ -129,24 +145,7 @@ export default function App() {
     void (async () => {
       const local = await loadProgress();
       setProgress(local);
-      if (typeof navigator !== 'undefined' && !navigator.onLine) return;
-      const remote = await pullProgress();
-      const merged = { ...local };
-      for (const [levelId, stars] of Object.entries(remote)) {
-        if (stars > (local[levelId] ?? 0)) {
-          merged[levelId] = stars;
-          void saveStars(levelId, stars);
-        }
-      }
-      setProgress(merged);
-      void flushPending();
     })();
-  }, []);
-
-  useEffect(() => {
-    const onOnline = () => void flushPending();
-    window.addEventListener('online', onOnline);
-    return () => window.removeEventListener('online', onOnline);
   }, []);
 
   useEffect(() => {
@@ -196,33 +195,71 @@ export default function App() {
     [resetRun, speak],
   );
 
+  const startWorldSession = useCallback(
+    (base: Challenge) => {
+      clearCaseTimer();
+      setAdaptiveSkillFilter(undefined);
+      const playCount = getLevelPlayCount(base.id);
+      const cases = buildLevelSession(base, playCount);
+      setSessionBase(base);
+      setSessionCases(cases);
+      setCaseIdx(0);
+      setSessionWrongs(0);
+      setSessionHints(0);
+      setSessionMinStars(3);
+      setCaseToast(null);
+      openChallenge(cases[0], 'world');
+    },
+    [clearCaseTimer, openChallenge],
+  );
+
   function handleSelectWorldChallenge(c: Challenge) {
     sfx.tap();
-    setAdaptiveSkillFilter(undefined);
-    openChallenge(c, 'world');
+    startWorldSession(c);
   }
 
   function handleStartAdaptive(skill?: SkillTag) {
+    clearCaseTimer();
     sfx.tap();
     setAdaptiveSkillFilter(skill);
     const next = generateAdaptiveChallenge(profile, { skill });
+    const tracked = noteAdaptiveServed(profile, next.skill);
+    setProfile(tracked);
+    saveSkillProfile(tracked);
+    setSessionBase(next);
+    setSessionCases([next]);
+    setCaseIdx(0);
+    setCaseToast(null);
     openChallenge(next, 'adaptive', 'core');
   }
 
   function handleStartPlacement() {
+    clearCaseTimer();
     sfx.tap();
     setAdaptiveSkillFilter(undefined);
     setPlacementIdx(0);
     setPlacementResults([]);
+    setSessionBase(PLACEMENT_CHALLENGES[0]);
+    setSessionCases(PLACEMENT_CHALLENGES);
+    setCaseIdx(0);
+    setCaseToast(null);
     openChallenge(PLACEMENT_CHALLENGES[0], 'placement');
   }
 
   function handleTryBridge() {
+    clearCaseTimer();
     sfx.tap();
     const bridge = generateAdaptiveChallenge(profile, {
       skill: challenge.skill,
       override: 'bridge',
     });
+    const tracked = noteAdaptiveServed(profile, bridge.skill);
+    setProfile(tracked);
+    saveSkillProfile(tracked);
+    setSessionBase(bridge);
+    setSessionCases([bridge]);
+    setCaseIdx(0);
+    setCaseToast(null);
     openChallenge(bridge, 'adaptive', 'bridge');
   }
 
@@ -245,11 +282,7 @@ export default function App() {
       setProfile(res.profile);
       saveSkillProfile(res.profile);
 
-      if (nextFails >= 2) {
-        setHintVisible(true);
-        setMascotMsg(`Petunjuk: ${challenge.hint}`);
-        speak(challenge.hint);
-      } else if (msg) {
+      if (msg) {
         setMascotMsg(msg);
         speak(msg);
       }
@@ -260,9 +293,9 @@ export default function App() {
   const handleSuccess = useCallback(
     (stars: number, attemptsCount: number) => {
       stopAudio();
-      sfx.success();
       setPsStep('done');
       if (sessionMode === 'placement') {
+        sfx.success();
         const nextResults = [
           ...placementResults,
           { skill: challenge.skill, difficulty: challenge.difficulty, success: attemptsCount <= 2 },
@@ -271,6 +304,7 @@ export default function App() {
         if (placementIdx + 1 < PLACEMENT_CHALLENGES.length) {
           const nextIdx = placementIdx + 1;
           setPlacementIdx(nextIdx);
+          setCaseIdx(nextIdx);
           openChallenge(PLACEMENT_CHALLENGES[nextIdx], 'placement');
           return;
         }
@@ -290,12 +324,6 @@ export default function App() {
         return;
       }
 
-      if (sessionMode === 'world') {
-        setProgress((p) => ({ ...p, [challenge.id]: Math.max(p[challenge.id] ?? 0, stars) }));
-        void saveStars(challenge.id, stars);
-        enqueueAndSync(challenge.id, stars);
-      }
-
       const res = recordAttempt(profile, {
         challengeId: challenge.id,
         skill: challenge.skill,
@@ -309,13 +337,68 @@ export default function App() {
       });
       setProfile(res.profile);
       saveSkillProfile(res.profile);
+
+      const totalWrongsNow = sessionWrongs + Math.max(0, attemptsCount - 1);
+      const totalHintsNow = sessionHints + hintsUsed;
+      const minStarsNow = Math.min(sessionMinStars, stars);
+
+      // World multi-case progression: advance smoothly to next case before showing final modal!
+      if (sessionMode === 'world' && caseIdx + 1 < sessionCases.length) {
+        sfx.gem();
+        const nextIdx = caseIdx + 1;
+        setSessionWrongs(totalWrongsNow);
+        setSessionHints(totalHintsNow);
+        setSessionMinStars(minStarsNow);
+        setCaseToast(`✨ Bagus! Lanjut Kasus ${nextIdx + 1} dari ${sessionCases.length}...`);
+        clearCaseTimer();
+        caseTimerRef.current = window.setTimeout(() => {
+          caseTimerRef.current = null;
+          setCaseToast(null);
+          setCaseIdx(nextIdx);
+          openChallenge(sessionCases[nextIdx], 'world');
+        }, 620);
+        return;
+      }
+
+      sfx.success();
+      let finalStars = stars;
+      let summaryNote: string | undefined;
+      if (sessionMode === 'world') {
+        const effStars =
+          totalWrongsNow === 0 && totalHintsNow === 0
+            ? 3
+            : totalWrongsNow <= 2
+              ? 2
+              : 1;
+        finalStars = Math.min(minStarsNow, effStars);
+        setProgress((p) => ({
+          ...p,
+          [sessionBase.id]: Math.max(p[sessionBase.id] ?? 0, finalStars),
+        }));
+        void saveStars(sessionBase.id, finalStars);
+        bumpLevelPlayCount(sessionBase.id);
+        summaryNote = `✓ Semua ${sessionCases.length} kasus selesai! Main lagi untuk soal baru.`;
+      } else if (sessionMode === 'adaptive') {
+        const gStreak = res.profile.adaptiveStreak ?? 0;
+        if (res.guardrail === 'stretch' || gStreak >= 3) {
+          summaryNote = `🔥 Mantap! ${gStreak}× menang beruntun — tantangan berikutnya lebih menantang dengan jenis permainan berbeda!`;
+        } else if (finalStars === 3 && res.ratingDelta > 0) {
+          summaryNote = `📈 Kemampuanmu naik (+${res.ratingDelta})! Tantangan berikutnya otomatis disesuaikan.`;
+        } else if (attemptsCount > 2 || hintsUsed > 0) {
+          summaryNote = '🌱 Keren, kamu berhasil menyelesaikan! Tantangan berikutnya tetap ramah dan pas untukmu.';
+        } else {
+          summaryNote = '🧭 Tingkat kesulitan dan jenis permainan berikutnya disesuaikan otomatis!';
+        }
+      }
+
       const rank = ratingToRank(res.profile.skills[challenge.skill].rating);
       setSuccessMeta({
-        stars,
+        stars: finalStars,
         rankUp: res.rankUp,
         rankLabel: `${rank.icon} ${rank.label}`,
         newBadges: res.newBadges,
         guardrail: res.guardrail,
+        placementSummary: summaryNote,
       });
       setShowSuccess(true);
     },
@@ -329,6 +412,13 @@ export default function App() {
       profile,
       hintsUsed,
       usedStepInChallenge,
+      sessionWrongs,
+      sessionHints,
+      sessionMinStars,
+      caseIdx,
+      sessionCases,
+      sessionBase.id,
+      clearCaseTimer,
       openChallenge,
     ],
   );
@@ -368,11 +458,9 @@ export default function App() {
     if (view !== 'play' || playing || showSuccess) return;
     const t = window.setTimeout(() => {
       setIdleAlert(true);
-      setMascotMsg(challenge.hint);
-      speak(challenge.hint);
     }, 12000);
     return () => window.clearTimeout(t);
-  }, [view, playing, showSuccess, idleTick, challenge, speak]);
+  }, [view, playing, showSuccess, idleTick]);
 
   function onEditorChange(nextProgram: Block[], nextFunctions: FunctionTable) {
     sfx.tap();
@@ -446,6 +534,12 @@ export default function App() {
     sfx.tap();
     if (sessionMode === 'placement') {
       const next = generateAdaptiveChallenge(profile);
+      const tracked = noteAdaptiveServed(profile, next.skill);
+      setProfile(tracked);
+      saveSkillProfile(tracked);
+      setSessionBase(next);
+      setSessionCases([next]);
+      setCaseIdx(0);
       openChallenge(next, 'adaptive', 'core');
       return;
     }
@@ -455,14 +549,20 @@ export default function App() {
         skill: adaptiveSkillFilter,
         override: isStretch ? 'stretch' : undefined,
       });
+      const tracked = noteAdaptiveServed(profile, next.skill);
+      setProfile(tracked);
+      saveSkillProfile(tracked);
+      setSessionBase(next);
+      setSessionCases([next]);
+      setCaseIdx(0);
       openChallenge(next, 'adaptive', isStretch ? 'stretch' : 'core');
       return;
     }
-    const w = worldOf(challenge);
+    const w = worldOf(sessionBase);
     if (w) {
-      const idx = w.challenges.findIndex((c) => c.id === challenge.id);
+      const idx = w.challenges.findIndex((c) => c.id === sessionBase.id);
       if (idx >= 0 && idx + 1 < w.challenges.length) {
-        openChallenge(w.challenges[idx + 1], 'world');
+        startWorldSession(w.challenges[idx + 1]);
         return;
       }
     }
@@ -532,7 +632,9 @@ export default function App() {
       ? '🌱 Pemanasan'
       : adaptiveBranch === 'stretch'
         ? '🌟 Tantangan Bintang'
-        : '🧭 Pas Untukmu';
+        : (profile.adaptiveStreak ?? 0) >= 2
+          ? '🔥 Naik Tingkat'
+          : '🧭 Adaptif';
 
   const modeBadge =
     sessionMode === 'placement'
@@ -552,8 +654,32 @@ export default function App() {
           ⬅
         </button>
         <div className="title-stack">
-          <h1 className="level-title">{challenge.title}</h1>
-          <span className="mode-pill">{modeBadge}</span>
+          <h1 className="level-title">
+            {sessionMode === 'world' ? sessionBase.title : challenge.title}
+          </h1>
+          <div className="title-pills">
+            <span className="mode-pill">{modeBadge}</span>
+            {sessionCases.length > 1 && (
+              <span
+                className="case-pill"
+                data-case-index={caseIdx + 1}
+                data-case-total={sessionCases.length}
+                aria-label={`Kasus ${caseIdx + 1} dari ${sessionCases.length}`}
+              >
+                <span>
+                  Kasus {caseIdx + 1}/{sessionCases.length}
+                </span>
+                <span className="case-dots" aria-hidden="true">
+                  {sessionCases.map((cs, i) => (
+                    <span
+                      key={cs.id}
+                      className={`case-dot${i < caseIdx ? ' done' : i === caseIdx ? ' cur' : ''}`}
+                    />
+                  ))}
+                </span>
+              </span>
+            )}
+          </div>
         </div>
         <button
           className="icon-btn"
@@ -585,6 +711,12 @@ export default function App() {
         pillarTags={challenge.pillarTags}
         objective={challenge.objective}
       />
+
+      {caseToast && (
+        <div className="case-toast" role="status" aria-live="polite">
+          {caseToast}
+        </div>
+      )}
 
       {failCount >= 3 && !showSuccess && sessionMode !== 'placement' && (
         <div className="bridge-offer">
@@ -700,38 +832,25 @@ export default function App() {
       </div>
 
       {showSuccess && successMeta && (
-        <div className="overlay">
-          <div className="success-card">
-            <div className="success-title">Hebat!</div>
-            <StarRow n={successMeta.stars} />
-            {successMeta.placementSummary && (
-              <p className="success-note">{successMeta.placementSummary}</p>
-            )}
-            {successMeta.rankUp && successMeta.rankLabel && (
-              <div className="rank-up-pill">🎉 Naik Jenjang: {successMeta.rankLabel}!</div>
-            )}
-            {successMeta.newBadges.length > 0 && (
-              <div className="new-badges">
-                {successMeta.newBadges.map((id) => {
-                  const b = BADGES.find((x) => x.id === id);
-                  return b ? (
-                    <span key={id} className="new-badge-pill">
-                      {b.icon} Stiker Baru: {b.title}
-                    </span>
-                  ) : null;
-                })}
-              </div>
-            )}
-            <div className="success-actions">
-              <button className="ctrl play" onClick={handleNextAfterSuccess}>
-                {sessionMode === 'adaptive' ? 'Tantangan Berikutnya ▶' : 'Lanjut ▶'}
-              </button>
-              <button className="ctrl" onClick={exitToMap}>
-                Peta
-              </button>
-            </div>
-          </div>
-        </div>
+        <SuccessModal
+          avatar={avatar}
+          accessory={accessory}
+          stars={successMeta.stars}
+          primaryLabel={sessionMode === 'adaptive' ? 'Tantangan Berikutnya' : 'Lanjut'}
+          placementSummary={successMeta.placementSummary}
+          rankUp={successMeta.rankUp}
+          rankLabel={successMeta.rankLabel}
+          newBadges={successMeta.newBadges}
+          showReplay={sessionMode === 'world'}
+          replayLabel="Soal Baru"
+          onNext={handleNextAfterSuccess}
+          onReplay={() => {
+            stopAudio();
+            sfx.tap();
+            startWorldSession(sessionBase);
+          }}
+          onMap={exitToMap}
+        />
       )}
 
       {showBreakReminder && (

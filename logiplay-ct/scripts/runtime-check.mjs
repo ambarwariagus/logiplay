@@ -156,9 +156,17 @@ async function main() {
     console.log(`map: chapters=${chapters} worlds=${worlds} levels=56 meters=${meters} adaptiveBtn=${hasAdaptiveBtn}`);
     if (chapters !== 3 || worlds !== 10 || meters !== 4 || !hasAdaptiveBtn) throw new Error('map layout mismatch');
 
-    // 2. Grid CT level 1 (t1-1) + verify every cell has uniform size regardless of icons/robot
+    // 2. Grid CT level 1 (t1-1): verify uniform 25 cell sizes + multi-case indicator (Kasus 1/2 -> 2/2)
     await evaluate(`document.querySelector('[data-challenge-id="t1-1"]').click()`);
     await waitFor(`document.querySelectorAll('.palette .block-btn').length >= 1`);
+    const caseInfoGrid = await evaluate(`({
+      idx: document.querySelector('.case-pill')?.getAttribute('data-case-index'),
+      total: document.querySelector('.case-pill')?.getAttribute('data-case-total'),
+    })`);
+    console.log(`grid t1-1 session: kasus ${caseInfoGrid.idx}/${caseInfoGrid.total}`);
+    if (caseInfoGrid.idx !== '1' || Number(caseInfoGrid.total) < 2) {
+      throw new Error(`expected multi-case session on t1-1: ${JSON.stringify(caseInfoGrid)}`);
+    }
     const cellCheck = await evaluate(`(() => {
       const rects = [...document.querySelectorAll('.board .cell')].map((el) => el.getBoundingClientRect());
       const widths = rects.map((r) => r.width);
@@ -176,70 +184,105 @@ async function main() {
       await sleep(100);
     }
     await evaluate(`document.querySelector('.ctrl.play').click()`);
-    await waitFor(`!!document.querySelector('.overlay')`, 10000);
-    const gridTitle = await evaluate(`document.querySelector('.success-title')?.textContent`);
-    const gridStars = await evaluate(`document.querySelectorAll('.success-card .star.on').length`);
-    console.log(`grid t1-1: title="${gridTitle}" stars=${gridStars}`);
-    if (gridTitle !== 'Hebat!' || gridStars !== 3) throw new Error('grid level 1 failed');
+    // Case 1 succeeds -> advances smoothly to Case 2/2!
+    await waitFor(`document.querySelector('.case-pill')?.getAttribute('data-case-index') === '2'`, 10000);
+    console.log('grid t1-1: advanced smoothly to Kasus 2/2!');
 
-    // 3. Pattern Bridge (p-1)
-    await returnToMap();
+    // 3. Complete full multi-case session on Math Fraction (m-1: 4 cases) -> SuccessModal -> Replay fresh!
+    await evaluate(`document.querySelector('.topbar .icon-btn')?.click()`);
+    await waitFor(`document.querySelectorAll('.world-card').length === 10`);
+    await evaluate(`document.querySelector('[data-challenge-id="m-1"]').click()`);
+    await waitFor(`!!document.querySelector('.md-fraction')`);
+    const firstFracSig = await evaluate(`document.querySelector('.md-banner-val')?.textContent + '|' + document.querySelectorAll('.frac-slice').length`);
+    for (let k = 1; k <= 4; k++) {
+      await waitFor(`document.querySelector('.case-pill')?.getAttribute('data-case-index') === '${k}'`, 6000);
+      const targetParts = await evaluate(`Number(document.querySelector('.md-fraction')?.getAttribute('data-target-parts'))`);
+      for (let s = 0; s < targetParts; s++) {
+        await evaluate(`document.querySelector('[data-slice="${s}"]')?.click()`);
+        await sleep(60);
+      }
+      await evaluate(`document.querySelector('.md-check-btn')?.click()`);
+      await sleep(200);
+    }
+    await waitFor(`!!document.querySelector('.overlay')`, 8000);
+    const title = await evaluate(`document.querySelector('.success-title')?.textContent`);
+    const stars = await evaluate(`document.querySelectorAll('.success-card .star.on').length`);
+    console.log(`fraction m-1 (4-case session): title="${title}" stars=${stars}`);
+    if (title !== 'Hebat!' || stars !== 3) throw new Error('fraction 4-case session failed');
+
+    // Click "Soal Baru" replay button and confirm a new session starts cleanly
+    await evaluate(`document.querySelector('.replay-btn')?.click()`);
+    await waitFor(`!document.querySelector('.overlay') && document.querySelector('.case-pill')?.getAttribute('data-case-index') === '1'`, 6000);
+    const replayFracSig = await evaluate(`document.querySelector('.md-banner-val')?.textContent + '|' + document.querySelectorAll('.frac-slice').length`);
+    console.log(`fraction replay: first="${firstFracSig}" replay="${replayFracSig}"`);
+
+    // 4. Pattern Bridge (p-1) Case 1 -> advances to Case 2/4
+    await evaluate(`document.querySelector('.topbar .icon-btn')?.click()`);
+    await waitFor(`document.querySelectorAll('.world-card').length === 10`);
     await evaluate(`document.querySelector('[data-challenge-id="p-1"]').click()`);
     await waitFor(`!!document.querySelector('[data-id="square-1"]')`);
     await evaluate(`document.querySelector('[data-id="square-1"]').click()`);
-    await waitFor(`!!document.querySelector('.overlay')`, 8000);
-    console.log('pattern p-1: OK');
+    await waitFor(`document.querySelector('.case-pill')?.getAttribute('data-case-index') === '2'`, 8000);
+    console.log('pattern p-1: Case 1 -> Case 2/4 OK');
 
-    // 4. Math Balance (b-1), Fraction (m-1), Measure (m-2)
-    await returnToMap();
+    // 5. Math Balance (b-1) Case 1 -> advances to Case 2/4
+    await evaluate(`document.querySelector('.topbar .icon-btn')?.click()`);
+    await waitFor(`document.querySelectorAll('.world-card').length === 10`);
     await evaluate(`document.querySelector('[data-challenge-id="b-1"]').click()`);
     await waitFor(`!!document.querySelector('[data-value="2"]')`);
     await evaluate(`document.querySelector('[data-value="2"]').click()`);
-    await waitFor(`!!document.querySelector('.overlay')`, 8000);
-    console.log('math balance b-1: OK');
+    await waitFor(`document.querySelector('.case-pill')?.getAttribute('data-case-index') === '2'`, 8000);
+    console.log('math balance b-1: Case 1 -> Case 2/4 OK');
 
-    await returnToMap();
-    await evaluate(`document.querySelector('[data-challenge-id="m-1"]').click()`);
-    await waitFor(`!!document.querySelector('[data-slice="0"]')`);
-    await evaluate(`document.querySelector('[data-slice="0"]').click()`);
-    await sleep(100);
-    await evaluate(`document.querySelector('.md-check-btn').click()`);
-    await waitFor(`!!document.querySelector('.overlay')`, 8000);
-    console.log('math fraction m-1: OK');
-
-    await returnToMap();
-    await evaluate(`document.querySelector('[data-challenge-id="m-2"]').click()`);
-    await waitFor(`!!document.querySelector('[data-cup="c200"]')`);
-    await evaluate(`document.querySelector('[data-cup="c200"]').click()`);
-    await sleep(100);
-    await evaluate(`document.querySelector('[data-cup="c200"]').click()`);
-    await sleep(100);
-    await evaluate(`document.querySelector('[data-cup="c100"]').click()`);
-    await waitFor(`!!document.querySelector('.overlay')`, 8000);
-    console.log('math measure m-2: OK');
-
-    // 5. Data Chart (dc-1) & Logic Sort (l-1)
-    await returnToMap();
+    // 6. Data Chart (dc-1) Case 1 -> advances to Case 2/4
+    await evaluate(`document.querySelector('.topbar .icon-btn')?.click()`);
+    await waitFor(`document.querySelectorAll('.world-card').length === 10`);
     await evaluate(`document.querySelector('[data-challenge-id="dc-1"]').click()`);
     await waitFor(`!!document.querySelector('[data-id="apel"]')`);
     await evaluate(`document.querySelector('[data-id="apel"]').click()`);
-    await waitFor(`!!document.querySelector('.overlay')`, 8000);
-    console.log('data chart dc-1: OK');
+    await waitFor(`document.querySelector('.case-pill')?.getAttribute('data-case-index') === '2'`, 8000);
+    console.log('data chart dc-1: Case 1 -> Case 2/4 OK');
 
-    await returnToMap();
+    // 7. Logic Sort (l-1) Case 1 -> advances to Case 2/3
+    await evaluate(`document.querySelector('.topbar .icon-btn')?.click()`);
+    await waitFor(`document.querySelectorAll('.world-card').length === 10`);
     await evaluate(`document.querySelector('[data-challenge-id="l-1"]').click()`);
     await waitFor(`!!document.querySelector('.logic-sort')`);
     for (let i = 0; i < 4; i++) {
       const targetBin = await evaluate(`document.querySelector('.logic-sort')?.getAttribute('data-target')`);
       if (!targetBin) throw new Error('missing data-target on logic sort');
       await evaluate(`document.querySelector('[data-bin="${targetBin}"]').click()`);
-      await sleep(150);
+      await sleep(120);
     }
-    await waitFor(`!!document.querySelector('.overlay')`, 8000);
-    console.log('logic sort l-1: OK');
+    await waitFor(`document.querySelector('.case-pill')?.getAttribute('data-case-index') === '2'`, 8000);
+    console.log('logic sort l-1: Case 1 -> Case 2/3 OK');
 
-    // 6. Adaptive Conditionals Mode via Pulau Percabangan works cleanly
-    await returnToMap();
+    // 8. Adaptive Hero variety: clicking "Mulai Petualangan Adaptif" 6x rotates across varied mechanics (never stuck on 2 games!)
+    const adaptiveKinds = [];
+    for (let k = 0; k < 6; k++) {
+      await evaluate(`document.querySelector('.topbar .icon-btn')?.click()`);
+      await waitFor(`document.querySelectorAll('.world-card').length === 10`);
+      await evaluate(`document.querySelector('.adaptive-hero-btn').click()`);
+      await waitFor(`document.querySelector('.play-screen')?.getAttribute('data-mode') === 'adaptive'`);
+      const info = await evaluate(`({
+        kind: document.querySelector('.play-screen')?.getAttribute('data-kind'),
+        sub: document.querySelector('.md-fraction') ? 'fraction' : document.querySelector('.md-measure') ? 'measure' : document.querySelector('.md-chart') ? 'chart' : document.querySelector('.logic-sort') ? 'sort' : document.querySelector('.logic-deduce') ? 'deduce' : document.querySelector('.play-screen')?.getAttribute('data-kind'),
+      })`);
+      adaptiveKinds.push(info.sub);
+    }
+    console.log(`adaptive hero 6x variety: [${adaptiveKinds.join(', ')}]`);
+    if (new Set(adaptiveKinds).size < 4) {
+      throw new Error(`adaptive hero lacked variety: ${adaptiveKinds.join(', ')}`);
+    }
+    for (let k = 1; k < adaptiveKinds.length; k++) {
+      if (adaptiveKinds[k] === adaptiveKinds[k - 1]) {
+        throw new Error(`adaptive hero repeated same mechanic back-to-back: ${adaptiveKinds.join(', ')}`);
+      }
+    }
+
+    // 9. Adaptive Conditionals Mode via Pulau Percabangan works cleanly
+    await evaluate(`document.querySelector('.topbar .icon-btn')?.click()`);
+    await waitFor(`document.querySelectorAll('.world-card').length === 10`);
     await evaluate(`document.querySelector('[data-world="percabangan"] .world-adapt-btn').click()`);
     await waitFor(`document.querySelector('.play-screen')?.getAttribute('data-mode') === 'adaptive'`);
     const hasCondBlock = await evaluate(`!!document.querySelector('.block-btn.kind-if, .block-btn.kind-ifelse')`);
@@ -253,16 +296,17 @@ async function main() {
       { name: 'iPad-Portrait-Safari', width: 768, height: 920 },
     ];
     const sampleLevels = [
-      { id: 't1-1', btnSel: '.controls .ctrl, .palette .block-btn' },
-      { id: 't3-4', btnSel: '.tabs .tab, .controls .ctrl, .palette .block-btn' },
-      { id: 't4-4', btnSel: '.controls .ctrl, .palette .block-btn' },
-      { id: 'b-1', btnSel: '.choices .choice-btn' },
-      { id: 'p-1', btnSel: '.choices .choice-btn' },
-      { id: 'm-1', btnSel: '.md-actions .ctrl, .frac-slice' },
-      { id: 'm-2', btnSel: '.measure-controls button' },
-      { id: 'dc-1', btnSel: '.choices .choice-btn' },
-      { id: 'l-1', btnSel: '.sort-bins .bin-btn' },
-      { id: 'd-2', btnSel: '.candidate-grid .cand-card' },
+      { id: 't1-1', btnSel: '.controls .ctrl, .palette .block-btn', visualSel: '.board' },
+      { id: 't3-4', btnSel: '.tabs .tab, .controls .ctrl, .palette .block-btn', visualSel: '.board' },
+      { id: 't4-4', btnSel: '.controls .ctrl, .palette .block-btn', visualSel: '.board' },
+      { id: 'b-1', btnSel: '.choices .choice-btn', visualSel: '.scale .pan-left, .scale .pan-right, .scale .scale-base' },
+      { id: 'b-2', btnSel: '.choices .choice-btn', visualSel: '.scale .pan-left, .scale .pan-right, .scale .scale-base' },
+      { id: 'p-1', btnSel: '.choices .choice-btn', visualSel: '.bridge, .bridge-track' },
+      { id: 'm-1', btnSel: '.md-actions .ctrl, .frac-slice', visualSel: '.md-target-banner, .fraction-grid' },
+      { id: 'm-2', btnSel: '.measure-controls button', visualSel: '.beaker, .beaker .target-tag' },
+      { id: 'dc-1', btnSel: '.choices .choice-btn', visualSel: '.chart-bars, .chart-bars .chart-val' },
+      { id: 'l-1', btnSel: '.sort-bins .bin-btn', visualSel: '.rule-card, .sort-item' },
+      { id: 'd-2', btnSel: '.candidate-grid .cand-card', visualSel: '.clue-list' },
     ];
     for (const vp of ipadViewports) {
       await send('Emulation.setDeviceMetricsOverride', {
@@ -276,15 +320,27 @@ async function main() {
         await waitFor(`document.querySelectorAll('.world-card').length === 10`);
         await evaluate(`document.querySelector('[data-challenge-id="${lv.id}"]').click()`);
         await waitFor(`document.querySelectorAll('${lv.btnSel}').length >= 1`);
-        await sleep(120);
+        await sleep(140);
         const clip = await evaluate(`(() => {
           const vh = window.innerHeight;
+          const vw = window.innerWidth;
           const btns = [...document.querySelectorAll('${lv.btnSel}')];
           const maxBottom = Math.max(...btns.map((b) => b.getBoundingClientRect().bottom));
           const minTop = Math.min(...btns.map((b) => b.getBoundingClientRect().top));
-          return { vh, count: btns.length, minTop: Math.round(minTop), maxBottom: Math.round(maxBottom) };
+          const card = document.querySelector('.balance-game, .pattern-game, .logic-game, .mathdata-game');
+          const cr = card ? card.getBoundingClientRect() : { top: 0, bottom: vh, left: 0, right: vw };
+          const visuals = [...document.querySelectorAll('${lv.visualSel}')];
+          let visualClip = null;
+          for (const v of visuals) {
+            const r = v.getBoundingClientRect();
+            if (r.top < cr.top - 2 || r.bottom > cr.bottom + 2 || r.left < cr.left - 2 || r.right > cr.right + 2 || r.top < 0 || r.bottom > vh + 2) {
+              visualClip = { cls: v.className, r: { top: Math.round(r.top), bottom: Math.round(r.bottom), left: Math.round(r.left), right: Math.round(r.right) }, card: { top: Math.round(cr.top), bottom: Math.round(cr.bottom), left: Math.round(cr.left), right: Math.round(cr.right) }, vh };
+              break;
+            }
+          }
+          return { vh, count: btns.length, minTop: Math.round(minTop), maxBottom: Math.round(maxBottom), visualClip };
         })()`);
-        if (clip.maxBottom > clip.vh + 2 || clip.minTop < 0) {
+        if (clip.maxBottom > clip.vh + 2 || clip.minTop < 0 || clip.visualClip) {
           throw new Error(`${vp.name} clipped on ${lv.id}: ${JSON.stringify(clip)}`);
         }
         // For robot grid levels, add blocks (incl. repeat + ifelse on t4-4) and assert ZERO visual overlaps!

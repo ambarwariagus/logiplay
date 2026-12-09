@@ -61,7 +61,7 @@ export default function BalanceGame({
   const ev = evalBalance(c, selected);
   const showTilt = c.mode === 'add-weights' || hasSelection;
   const diff = showTilt ? ev.leftTotal - ev.rightTotal : 0;
-  const angle = -Math.max(-16, Math.min(16, diff * 3));
+  const angle = -Math.max(-9, Math.min(9, diff * 2.2));
   const guess = c.mode === 'solve-mystery' && hasSelection ? selected[0] : null;
 
   let status = '⚖️ Seimbang!';

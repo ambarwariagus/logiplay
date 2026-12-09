@@ -1,9 +1,5 @@
 node_modules/
 dist/
-target/
-*.db
-*.db-shm
-*.db-wal
 .env
-.remote-inspect/
+*.local
 .DS_Store

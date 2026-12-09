@@ -190,7 +190,7 @@ export default function MathDataGame({
               style={{ height: `${pct}%`, background: meas.liquidColor }}
             />
             <div className="beaker-target-line" style={{ bottom: `${targetPct}%` }}>
-              <span className="target-tag">
+              <span className={targetPct > 76 ? 'target-tag below' : 'target-tag'}>
                 {meas.goalEmoji} Target {meas.targetAmount} {meas.unit}
               </span>
             </div>

@@ -43,6 +43,12 @@ export interface PlayerSkillProfile {
   badges: string[];
   placementDone: boolean;
   lastSkill?: SkillTag;
+  /** Recently served skills (most recent last) to prevent ping-pong repetition. */
+  recentSkills?: SkillTag[];
+  /** Cross-skill consecutive win streak for responsive adaptive difficulty scaling. */
+  adaptiveStreak?: number;
+  /** Cross-skill consecutive struggle streak for quick supportive scaffolding. */
+  adaptiveFailStreak?: number;
 }
 
 export type Guardrail = 'bridge' | 'scaffold' | 'stretch' | 'normal';
@@ -61,9 +67,11 @@ export const ALL_SKILLS: SkillTag[] = [
   'data-chart',
 ];
 
-/** Skills the procedural generator can produce challenges for (covers all 4 pillars incl. conditionals). */
+/** Skills the procedural generator can produce challenges for (covers all 10 worlds & 4 pillars). */
 export const ADAPTIVE_SKILLS: SkillTag[] = [
   'sequencing',
+  'debugging',
+  'functions',
   'conditionals',
   'pattern',
   'math-balance',
@@ -99,7 +107,8 @@ export const DOMAINS: DomainId[] = ['ct', 'pattern', 'math', 'logic'];
 export const START_RATING = 860;
 const MIN_RATING = 650;
 const MAX_RATING = 1550;
-const TARGET_OFFSET = 120;
+const TARGET_OFFSET = 60;
+const MAX_RECENT_SKILLS = 6;
 
 export function createDefaultProfile(): PlayerSkillProfile {
   const skills = {} as Record<SkillTag, SkillRating>;
@@ -121,6 +130,9 @@ export function createDefaultProfile(): PlayerSkillProfile {
     totalSolved: 0,
     badges: [],
     placementDone: false,
+    recentSkills: [],
+    adaptiveStreak: 0,
+    adaptiveFailStreak: 0,
   };
 }
 
@@ -208,12 +220,28 @@ export function recordAttempt(
     optimalWins: profile.habits.optimalWins + (signal.success && signal.stars >= 3 ? 1 : 0),
   };
 
+  const prevRecent = profile.recentSkills ?? (profile.lastSkill ? [profile.lastSkill] : []);
+  const nextRecent = [...prevRecent.filter((s) => s !== signal.skill), signal.skill].slice(
+    -MAX_RECENT_SKILLS,
+  );
+  const prevAdaptiveStreak = profile.adaptiveStreak ?? 0;
+  const prevAdaptiveFail = profile.adaptiveFailStreak ?? 0;
+  const adaptiveStreak = signal.success
+    ? signal.stars >= 3 && signal.hintsUsed === 0
+      ? prevAdaptiveStreak + 1
+      : Math.max(1, prevAdaptiveStreak)
+    : 0;
+  const adaptiveFailStreak = signal.success ? 0 : prevAdaptiveFail + 1;
+
   const merged: PlayerSkillProfile = {
     ...profile,
     skills: { ...profile.skills, [signal.skill]: next },
     habits,
     totalSolved: profile.totalSolved + (signal.success ? 1 : 0),
     lastSkill: signal.skill,
+    recentSkills: nextRecent,
+    adaptiveStreak,
+    adaptiveFailStreak,
   };
   const badges = badgesFor(merged);
   const newBadges = badges.filter((b) => !profile.badges.includes(b));
@@ -224,7 +252,7 @@ export function recordAttempt(
       ? 'bridge'
       : next.failStreak === 2
         ? 'scaffold'
-        : next.streak >= 3
+        : next.streak >= 3 || adaptiveStreak >= 3
           ? 'stretch'
           : 'normal';
 
@@ -237,28 +265,134 @@ export function recordAttempt(
   };
 }
 
-/** Difficulty to aim for in the next challenge of this skill. */
+/** Records that a skill was just served in adaptive mode so repeated starts/exits still rotate cleanly. */
+export function noteAdaptiveServed(profile: PlayerSkillProfile, skill: SkillTag): PlayerSkillProfile {
+  const prevRecent = profile.recentSkills ?? (profile.lastSkill ? [profile.lastSkill] : []);
+  const nextRecent = [...prevRecent.filter((s) => s !== skill), skill].slice(-MAX_RECENT_SKILLS);
+  return {
+    ...profile,
+    lastSkill: skill,
+    recentSkills: nextRecent,
+  };
+}
+
+/** Difficulty to aim for in the next challenge of this skill (with cross-skill cold-start transfer & momentum). */
 export function pickTargetDifficulty(
   profile: PlayerSkillProfile,
   skill: SkillTag,
   override?: 'bridge' | 'stretch',
 ): number {
   const s = profile.skills[skill];
-  let d = s.rating - TARGET_OFFSET;
+  let effectiveRating = s.rating;
+
+  // Cross-skill transfer: if this specific skill has few attempts, blend with the player's
+  // proven performance across other skills so strong players aren't reset to TK on every new game type.
+  if (s.attempts < 3) {
+    const played = ALL_SKILLS.map((k) => profile.skills[k]).filter((r) => r.attempts > 0);
+    if (played.length > 0) {
+      const avgPlayed = played.reduce((sum, r) => sum + r.rating, 0) / played.length;
+      const weight = s.attempts === 0 ? 0.65 : s.attempts === 1 ? 0.45 : 0.25;
+      effectiveRating = s.rating * (1 - weight) + avgPlayed * weight;
+    }
+  }
+
+  let d = effectiveRating - TARGET_OFFSET;
+  const globalStreak = profile.adaptiveStreak ?? 0;
+  const globalFail = profile.adaptiveFailStreak ?? 0;
+
+  if (globalStreak >= 2 && s.failStreak === 0 && globalFail === 0) {
+    d += Math.min(globalStreak - 1, 3) * 65;
+  }
+  if (globalFail >= 1) {
+    d -= Math.min(globalFail, 2) * 85;
+  }
   if (override === 'bridge' || s.failStreak >= 3) d -= 120;
-  if (override === 'stretch' || s.streak >= 3) d += 150;
+  if (override === 'stretch' || s.streak >= 3) d += 120;
   return clamp(Math.round(d), 700, 1480);
 }
 
-/** Picks the next skill: avoids repeating the last one, favours the least-practised. */
-export function pickNextAdaptiveSkill(profile: PlayerSkillProfile, allowed?: SkillTag[]): SkillTag {
+const SKILL_FAMILY: Record<SkillTag, string> = {
+  sequencing: 'grid',
+  loops: 'grid',
+  functions: 'grid',
+  conditionals: 'grid',
+  debugging: 'grid',
+  pattern: 'pattern',
+  'math-balance': 'balance',
+  'math-fraction': 'fraction',
+  'math-measure': 'measure',
+  logic: 'logic',
+  'data-chart': 'chart',
+};
+
+/**
+ * Picks the next adaptive skill with true variety across all mechanics & domains:
+ * 1. Excludes the recent history window (up to 5 skills) so 2 skills NEVER ping-pong.
+ * 2. Prevents back-to-back identical visual mechanics (e.g. two Robot Grid skills in a row)
+ *    and rotates across the 4 domains (CT, Pola, Matematika, Logika).
+ * 3. Gently favours skills needing practice (capped weight) + controlled variety so every session feels fresh.
+ */
+export function pickNextAdaptiveSkill(
+  profile: PlayerSkillProfile,
+  allowed?: SkillTag[],
+  rng: () => number = Math.random,
+): SkillTag {
   const pool = allowed && allowed.length > 0 ? allowed : ADAPTIVE_SKILLS;
-  let candidates = pool;
-  if (pool.length > 1 && profile.lastSkill) {
-    const without = pool.filter((s) => s !== profile.lastSkill);
-    if (without.length > 0) candidates = without;
+  if (pool.length === 1) return pool[0];
+
+  const recent = profile.recentSkills && profile.recentSkills.length > 0
+    ? profile.recentSkills
+    : profile.lastSkill
+      ? [profile.lastSkill]
+      : [];
+
+  // Keep a sliding cooldown window so the same 2 games can NEVER ping-pong.
+  const cooldownCount = Math.min(5, pool.length - 1);
+  const blocked = new Set(recent.slice(-cooldownCount));
+  let candidates = pool.filter((s) => !blocked.has(s));
+  if (candidates.length === 0) {
+    const last = recent[recent.length - 1];
+    candidates = pool.filter((s) => s !== last);
+    if (candidates.length === 0) candidates = [...pool];
   }
-  return [...candidates].sort((a, b) => profile.skills[a].attempts - profile.skills[b].attempts)[0];
+
+  // Avoid repeating the same visual game mechanic (e.g. Robot Grid) in the last 2 turns.
+  const recentFamilies = new Set(recent.slice(-2).map((s) => SKILL_FAMILY[s]));
+  const diffFamily = candidates.filter((s) => !recentFamilies.has(SKILL_FAMILY[s]));
+  if (diffFamily.length > 0) {
+    candidates = diffFamily;
+  } else {
+    const lastFam = recent.length > 0 ? SKILL_FAMILY[recent[recent.length - 1]] : null;
+    if (lastFam) {
+      const notLastFam = candidates.filter((s) => SKILL_FAMILY[s] !== lastFam);
+      if (notLastFam.length > 0) candidates = notLastFam;
+    }
+  }
+
+  // Prefer rotating across the 4 learning domains (avoid repeating the exact same domain twice in a row).
+  const lastSkill = recent[recent.length - 1];
+  const lastDomain = lastSkill ? SKILL_DOMAIN[lastSkill] : null;
+  if (lastDomain) {
+    const diffDomain = candidates.filter((s) => SKILL_DOMAIN[s] !== lastDomain);
+    if (diffDomain.length > 0) candidates = diffDomain;
+  }
+
+  // Score each candidate gently by practice need (capped so 0-attempt skills don't starve other games)
+  // plus controlled jitter for natural variety.
+  const avgRating =
+    ALL_SKILLS.reduce((sum, k) => sum + profile.skills[k].rating, 0) / ALL_SKILLS.length;
+
+  const scored = candidates.map((s) => {
+    const st = profile.skills[s];
+    const practiceGap = Math.max(0, 3 - Math.min(st.attempts, 3)); // 0..3 (capped!)
+    const ratingNeed = st.rating < avgRating ? Math.min(2, (avgRating - st.rating) / 100) : 0;
+    const masteryBonus = st.mastered ? -0.8 : 0.6;
+    const jitter = rng() * 2.4;
+    return { skill: s, score: practiceGap * 0.55 + ratingNeed * 0.7 + masteryBonus + jitter };
+  });
+
+  scored.sort((a, b) => b.score - a.score);
+  return scored[0].skill;
 }
 
 /** Sets starting ratings from the quick placement test (no age question needed). */

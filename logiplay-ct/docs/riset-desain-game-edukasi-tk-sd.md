@@ -467,8 +467,13 @@ Setiap dunia menerapkan alur 4 tahap **Kishōtenketsu** (`🌱 Ki` Kenalkan → 
 | **3. Logika Lanjut** | Tahap 9 · Pulau Fungsi | Blok Paket Fungsi (`Paket A & B`) | Pulau Percabangan | A → C (4 level) |
 | **3. Logika Lanjut** | Tahap 10 · Menara Detektif | Detektif Deduksi | Gerbang Sortir | A → C (4 level) |
 
-### 11.4 Keterukuran Penguasaan (*Mastery Measurement*)
+### 11.4 Keterukuran Penguasaan (*Mastery Measurement*) & Jumlah Kasus per Sesi
 - **Tujuan Belajar Terukur (`objective`):** Setiap dari 56 level memiliki satu tujuan belajar eksplisit yang tampak pada layar bermain.
+- **Jumlah Kasus per Sesi (berbasis rentang fokus TK–SD & *Mastery Learning* — benchmark Khan Academy Kids, Duolingo Math, ST Math):**
+  - Mekanik respon cepat (*Jembatan Pola*, *Timbangan*, *Pecahan*, *Grafik Data*): **4 kasus (Fase F)**, **5 kasus (Fase A–B)**, **6 kasus (Fase C)** (~2–4 menit/sesi).
+  - Mekanik multi-langkah (*Gelas Takaran*, *Gerbang Sortir*, *Detektif Deduksi*): **3 kasus (Fase F–A)**, **4 kasus (Fase B–C)** (~3–4 menit/sesi).
+  - Mekanik pemrograman blok (*Robot Dasar*, *Percabangan*, *Fungsi*): **2 kasus (Fase F–A)**, **3 kasus (Fase B–C)** (~3–5 menit/sesi).
+- **Variasi Segar Setiap Sesi Selesai:** Sesi pertama memuat kasus kurasi + variasi prosedural yang sesuai konsep; begitu sesi selesai dan pemain mengulang (*Soal Baru*) atau membuka ulang level tersebut, seluruh kasus di-generate ulang dengan variasi berbeda (tema, angka, tata letak, aturan) sehingga anak tidak bosan maupun menghafal jawaban.
 - **Rubrik Penguasaan Dunia:** Dihitung otomatis dari persentase bintang dan kelulusan *Ketsu* (Boss): `Belum Mulai` → `Sedang Berlatih` → `Tuntas ✓` (≥70% level + Boss lulus) → `Dikuasai ★★★` (100% level + ≥85% bintang + Boss lulus).
 - **Laporan Penguasaan Fase (`F/A/B/C`) & Kebiasaan Problem Solving:** Tersedia di modal *Laporan Penguasaan* tanpa mengumpulkan PII.
 

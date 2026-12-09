@@ -36,7 +36,7 @@ function TileView({ tile }: { tile: PatternTile }) {
     );
   }
   return (
-    <span className="tile-num" style={{ background: tile.bg }}>
+    <span className={tile.emoji ? 'tile-num tile-emoji' : 'tile-num'} style={{ background: tile.bg }}>
       {tile.label}
     </span>
   );
