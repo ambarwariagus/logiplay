@@ -1,0 +1,19 @@
+{
+  "name": "LogiPlay",
+  "short_name": "LogiPlay",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "landscape",
+  "background_color": "#eaf4ff",
+  "theme_color": "#4a90d9",
+  "description": "Game edukasi berpikir komputasional untuk anak TK & SD.",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}
