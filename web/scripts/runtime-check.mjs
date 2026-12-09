@@ -1,5 +1,5 @@
-// Headless runtime smoke test: serves dist, drives Chrome via CDP,
-// and plays Grid CT, Pattern Bridge, Math Balance, Logic Sorter, and Adaptive Mode.
+// Headless runtime smoke test (Opsi A): drives Chrome via CDP and tests
+// 6 worlds, 41 levels, 4 pillar meters, uniform grid cells, Grid CT, Pattern, Balance, Fraction, Measure, Chart, Logic & Adaptive Mode.
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -140,19 +140,21 @@ async function main() {
 
     const returnToMap = async () => {
       await evaluate(`document.querySelector('.success-actions .ctrl:not(.play)')?.click()`);
-      await waitFor(`document.querySelectorAll('.world-card').length === 6`);
+      await waitFor(`document.querySelectorAll('.world-card').length === 10`);
     };
 
     await send('Page.enable');
     await send('Runtime.enable');
     await send('Page.navigate', { url: `http://127.0.0.1:${PORT}${PREFIX}/` });
 
-    // 1. Adventure map renders 6 worlds, 33 curated levels, adaptive hero button.
-    await waitFor(`document.querySelectorAll('.level-card').length === 33`);
+    // 1. Adventure map renders 3 chapters, 10 pure worlds (incl. Pulau Percabangan), 56 levels, 4 domain meters.
+    await waitFor(`document.querySelectorAll('.level-card').length === 56`);
+    const chapters = await evaluate(`document.querySelectorAll('.chapter-group').length`);
     const worlds = await evaluate(`document.querySelectorAll('.world-card').length`);
+    const meters = await evaluate(`document.querySelectorAll('.domain-meter').length`);
     const hasAdaptiveBtn = await evaluate(`!!document.querySelector('.adaptive-hero-btn')`);
-    console.log(`map: worlds=${worlds} levels=33 adaptiveBtn=${hasAdaptiveBtn}`);
-    if (worlds !== 6 || !hasAdaptiveBtn) throw new Error('map layout mismatch');
+    console.log(`map: chapters=${chapters} worlds=${worlds} levels=56 meters=${meters} adaptiveBtn=${hasAdaptiveBtn}`);
+    if (chapters !== 3 || worlds !== 10 || meters !== 4 || !hasAdaptiveBtn) throw new Error('map layout mismatch');
 
     // 2. Grid CT level 1 (t1-1) + verify every cell has uniform size regardless of icons/robot
     await evaluate(`document.querySelector('[data-challenge-id="t1-1"]').click()`);
@@ -180,7 +182,7 @@ async function main() {
     console.log(`grid t1-1: title="${gridTitle}" stars=${gridStars}`);
     if (gridTitle !== 'Hebat!' || gridStars !== 3) throw new Error('grid level 1 failed');
 
-    // 3. Pattern Bridge level 1 (p-1)
+    // 3. Pattern Bridge (p-1)
     await returnToMap();
     await evaluate(`document.querySelector('[data-challenge-id="p-1"]').click()`);
     await waitFor(`!!document.querySelector('[data-id="square-1"]')`);
@@ -188,15 +190,42 @@ async function main() {
     await waitFor(`!!document.querySelector('.overlay')`, 8000);
     console.log('pattern p-1: OK');
 
-    // 4. Math Balance level 1 (b-1)
+    // 4. Math Balance (b-1), Fraction (m-1), Measure (m-2)
     await returnToMap();
     await evaluate(`document.querySelector('[data-challenge-id="b-1"]').click()`);
     await waitFor(`!!document.querySelector('[data-value="2"]')`);
     await evaluate(`document.querySelector('[data-value="2"]').click()`);
     await waitFor(`!!document.querySelector('.overlay')`, 8000);
-    console.log('balance b-1: OK');
+    console.log('math balance b-1: OK');
 
-    // 5. Logic Sort level 1 (l-1)
+    await returnToMap();
+    await evaluate(`document.querySelector('[data-challenge-id="m-1"]').click()`);
+    await waitFor(`!!document.querySelector('[data-slice="0"]')`);
+    await evaluate(`document.querySelector('[data-slice="0"]').click()`);
+    await sleep(100);
+    await evaluate(`document.querySelector('.md-check-btn').click()`);
+    await waitFor(`!!document.querySelector('.overlay')`, 8000);
+    console.log('math fraction m-1: OK');
+
+    await returnToMap();
+    await evaluate(`document.querySelector('[data-challenge-id="m-2"]').click()`);
+    await waitFor(`!!document.querySelector('[data-cup="c200"]')`);
+    await evaluate(`document.querySelector('[data-cup="c200"]').click()`);
+    await sleep(100);
+    await evaluate(`document.querySelector('[data-cup="c200"]').click()`);
+    await sleep(100);
+    await evaluate(`document.querySelector('[data-cup="c100"]').click()`);
+    await waitFor(`!!document.querySelector('.overlay')`, 8000);
+    console.log('math measure m-2: OK');
+
+    // 5. Data Chart (dc-1) & Logic Sort (l-1)
+    await returnToMap();
+    await evaluate(`document.querySelector('[data-challenge-id="dc-1"]').click()`);
+    await waitFor(`!!document.querySelector('[data-id="apel"]')`);
+    await evaluate(`document.querySelector('[data-id="apel"]').click()`);
+    await waitFor(`!!document.querySelector('.overlay')`, 8000);
+    console.log('data chart dc-1: OK');
+
     await returnToMap();
     await evaluate(`document.querySelector('[data-challenge-id="l-1"]').click()`);
     await waitFor(`!!document.querySelector('.logic-sort')`);
@@ -207,14 +236,117 @@ async function main() {
       await sleep(150);
     }
     await waitFor(`!!document.querySelector('.overlay')`, 8000);
-    console.log('logic l-1: OK');
+    console.log('logic sort l-1: OK');
 
-    // 6. Adaptive Adventure Mode opens cleanly
+    // 6. Adaptive Conditionals Mode via Pulau Percabangan works cleanly
     await returnToMap();
-    await evaluate(`document.querySelector('.adaptive-hero-btn').click()`);
+    await evaluate(`document.querySelector('[data-world="percabangan"] .world-adapt-btn').click()`);
     await waitFor(`document.querySelector('.play-screen')?.getAttribute('data-mode') === 'adaptive'`);
-    const adaptiveKind = await evaluate(`document.querySelector('.play-screen')?.getAttribute('data-kind')`);
-    console.log(`adaptive mode: opened kind=${adaptiveKind}`);
+    const hasCondBlock = await evaluate(`!!document.querySelector('.block-btn.kind-if, .block-btn.kind-ifelse')`);
+    console.log(`adaptive conditionals: hasCondBlock=${hasCondBlock}`);
+    if (!hasCondBlock) throw new Error('adaptive conditionals missing if/ifelse block');
+
+    // 7. iPad responsive viewport audit: verify NO action buttons clip below viewport on
+    //    iPad Landscape with Safari toolbar (1024x660) AND iPad Portrait (768x920).
+    const ipadViewports = [
+      { name: 'iPad-Landscape-Safari', width: 1024, height: 660 },
+      { name: 'iPad-Portrait-Safari', width: 768, height: 920 },
+    ];
+    const sampleLevels = [
+      { id: 't1-1', btnSel: '.controls .ctrl, .palette .block-btn' },
+      { id: 't3-4', btnSel: '.tabs .tab, .controls .ctrl, .palette .block-btn' },
+      { id: 't4-4', btnSel: '.controls .ctrl, .palette .block-btn' },
+      { id: 'b-1', btnSel: '.choices .choice-btn' },
+      { id: 'p-1', btnSel: '.choices .choice-btn' },
+      { id: 'm-1', btnSel: '.md-actions .ctrl, .frac-slice' },
+      { id: 'm-2', btnSel: '.measure-controls button' },
+      { id: 'dc-1', btnSel: '.choices .choice-btn' },
+      { id: 'l-1', btnSel: '.sort-bins .bin-btn' },
+      { id: 'd-2', btnSel: '.candidate-grid .cand-card' },
+    ];
+    for (const vp of ipadViewports) {
+      await send('Emulation.setDeviceMetricsOverride', {
+        width: vp.width,
+        height: vp.height,
+        deviceScaleFactor: 2,
+        mobile: true,
+      });
+      for (const lv of sampleLevels) {
+        await evaluate(`document.querySelector('.topbar .icon-btn')?.click()`);
+        await waitFor(`document.querySelectorAll('.world-card').length === 10`);
+        await evaluate(`document.querySelector('[data-challenge-id="${lv.id}"]').click()`);
+        await waitFor(`document.querySelectorAll('${lv.btnSel}').length >= 1`);
+        await sleep(120);
+        const clip = await evaluate(`(() => {
+          const vh = window.innerHeight;
+          const btns = [...document.querySelectorAll('${lv.btnSel}')];
+          const maxBottom = Math.max(...btns.map((b) => b.getBoundingClientRect().bottom));
+          const minTop = Math.min(...btns.map((b) => b.getBoundingClientRect().top));
+          return { vh, count: btns.length, minTop: Math.round(minTop), maxBottom: Math.round(maxBottom) };
+        })()`);
+        if (clip.maxBottom > clip.vh + 2 || clip.minTop < 0) {
+          throw new Error(`${vp.name} clipped on ${lv.id}: ${JSON.stringify(clip)}`);
+        }
+        // For robot grid levels, add blocks (incl. repeat + ifelse on t4-4) and assert ZERO visual overlaps!
+        if (lv.id === 't4-4' || lv.id === 't3-4' || lv.id === 't1-1') {
+          if (lv.id === 't4-4') {
+            await evaluate(`document.querySelector('.block-btn.kind-repeat')?.click()`);
+            await sleep(60);
+            await evaluate(`document.querySelector('.focus-btn')?.click()`);
+            await sleep(60);
+            await evaluate(`document.querySelector('.block-btn.kind-ifelse')?.click()`);
+            await sleep(60);
+            await evaluate(`document.querySelector('.block-btn.kind-forward')?.click()`);
+            await sleep(80);
+          }
+          const overlap = await evaluate(`(() => {
+            const intersects = (a, b) => {
+              const ox = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+              const oy = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+              return ox > 1 && oy > 1 ? { ox: Math.round(ox), oy: Math.round(oy) } : null;
+            };
+            // 1. Sections (.program, .palette, .controls, .tabs) must not overlap each other
+            const sections = ['.tabs', '.program', '.palette', '.controls']
+              .map((sel) => ({ sel, el: document.querySelector('.panel ' + sel) }))
+              .filter((x) => x.el);
+            for (let i = 0; i < sections.length; i++) {
+              const a = sections[i].el.getBoundingClientRect();
+              for (let j = i + 1; j < sections.length; j++) {
+                const b = sections[j].el.getBoundingClientRect();
+                const hit = intersects(a, b);
+                if (hit) return { where: 'sections', a: sections[i].sel, b: sections[j].sel, ...hit };
+              }
+            }
+            // 2. Non-scrolled buttons (.tabs, .palette, .controls) must never overlap each other
+            const outerBtns = [...document.querySelectorAll('.panel .tabs button, .panel .palette button, .panel .controls button')];
+            for (let i = 0; i < outerBtns.length; i++) {
+              const a = outerBtns[i].getBoundingClientRect();
+              for (let j = i + 1; j < outerBtns.length; j++) {
+                const b = outerBtns[j].getBoundingClientRect();
+                const hit = intersects(a, b);
+                if (hit) return { where: 'outer', a: outerBtns[i].textContent?.trim(), b: outerBtns[j].textContent?.trim(), ...hit };
+              }
+            }
+            // 3. Buttons inside .program must never overlap each other
+            const progBtns = [...document.querySelectorAll('.panel .program button')];
+            for (let i = 0; i < progBtns.length; i++) {
+              const a = progBtns[i].getBoundingClientRect();
+              for (let j = i + 1; j < progBtns.length; j++) {
+                const b = progBtns[j].getBoundingClientRect();
+                const hit = intersects(a, b);
+                if (hit) return { where: 'program', a: progBtns[i].textContent?.trim(), b: progBtns[j].textContent?.trim(), ...hit };
+              }
+            }
+            return null;
+          })()`);
+          if (overlap) {
+            throw new Error(`${vp.name} button overlap on ${lv.id}: ${JSON.stringify(overlap)}`);
+          }
+        }
+      }
+      console.log(`responsive ${vp.name} (${vp.width}x${vp.height}): all mechanics fit & 0 button overlaps!`);
+    }
+    await send('Emulation.clearDeviceMetricsOverride');
 
     if (exceptions.length > 0) throw new Error(`runtime exceptions: ${exceptions.join('; ')}`);
     console.log('RUNTIME OK');

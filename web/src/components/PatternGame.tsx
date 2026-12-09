@@ -42,7 +42,14 @@ function TileView({ tile }: { tile: PatternTile }) {
   );
 }
 
-export default function PatternGame({ challenge: c, avatar, sfx, onWrong, onComplete }: GameProps<PatternChallenge>) {
+export default function PatternGame({
+  challenge: c,
+  avatar,
+  sfx,
+  stopSpeech,
+  onWrong,
+  onComplete,
+}: GameProps<PatternChallenge>) {
   const gapIdx = c.sequence.map((t, i) => (t === null ? i : -1)).filter((i) => i >= 0);
   const [filled, setFilled] = useState<(string | null)[]>(() => gapIdx.map(() => null));
   const [wrong, setWrong] = useState(0);
@@ -77,6 +84,7 @@ export default function PatternGame({ challenge: c, avatar, sfx, onWrong, onComp
     const bad = next.map((id, i) => (id === c.answers[i] ? -1 : i)).filter((i) => i >= 0);
     setLocked(true);
     if (bad.length === 0) {
+      stopSpeech();
       sfx.gem();
       setCrossing(true);
       later(() => onComplete(wrong), 1300);

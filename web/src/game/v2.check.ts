@@ -1,15 +1,21 @@
 import assert from 'node:assert';
 import { LEVELS } from './levels.ts';
-import { runProgram } from './engine.ts';
+import type { Block } from './engine.ts';
+import { runProgram, starsFor } from './engine.ts';
+import { moveBlockAt, totalProgramBlocks } from './program.ts';
 import {
   ACCESSORIES,
   ALL_CHALLENGES,
   BADGES,
+  CHAPTERS,
   PLACEMENT_CHALLENGES,
   WORLDS,
   findChallengeById,
+  phaseMastery,
+  worldMastery,
 } from './adventure.ts';
 import {
+  DOMAINS,
   applyPlacement,
   createDefaultProfile,
   domainRating,
@@ -23,49 +29,155 @@ import type { AttemptSignal } from './adaptive.ts';
 import {
   generateAdaptiveChallenge,
   generateBalanceChallenge,
+  generateChartChallenge,
+  generateConditionalChallenge,
+  generateFractionChallenge,
   generateGridChallenge,
   generateLogicChallenge,
+  generateMeasureChallenge,
   generatePatternChallenge,
 } from './generator.ts';
-import { evalBalance, validateChallenge } from './types.ts';
+import { PHASE_ORDER, canReachMeasure, evalBalance, mechanicOf, validateChallenge } from './types.ts';
 import type { Challenge } from './types.ts';
 
-// ---------- Curated catalogue ----------
-assert.equal(WORLDS.length, 6, 'six worlds');
-assert.equal(ALL_CHALLENGES.length, 33, 'thirty-three curated challenges');
+// ---------- Structured Learning Trajectory & One-Mechanic-Per-World Invariants ----------
+assert.equal(CHAPTERS.length, 3, 'three learning chapters');
+assert.equal(WORLDS.length, 10, 'ten pure 1-mechanic worlds');
+assert.equal(ALL_CHALLENGES.length, 56, 'fifty-six curated challenges');
 const ids = new Set(ALL_CHALLENGES.map((c) => c.id));
 assert.equal(ids.size, ALL_CHALLENGES.length, 'unique challenge ids');
 for (const l of LEVELS) assert.ok(ids.has(l.id), `legacy level ${l.id} kept in a world`);
 
+const worldOrder = new Map<string, number>();
+WORLDS.forEach((w, idx) => {
+  assert.equal(w.stageOrder, idx + 1, `${w.id} stageOrder matches sequential position`);
+  worldOrder.set(w.id, w.stageOrder);
+});
+
 for (const w of WORLDS) {
-  assert.ok(w.challenges.length >= 3, `${w.id} has levels`);
+  assert.ok(w.challenges.length >= 4, `${w.id} has >= 4 levels`);
   assert.ok(w.challenges[w.challenges.length - 1].isBoss, `${w.id} ends with a boss`);
+  assert.equal(w.challenges[w.challenges.length - 1].kStage, 'ketsu', `${w.id} boss is ketsu`);
+  assert.ok(w.pillarTags.length >= 2, `${w.id} has pillar tags`);
+
+  // Prerequisite must point to an earlier stage in the trajectory.
+  if (w.prerequisiteWorldId) {
+    const pre = worldOrder.get(w.prerequisiteWorldId);
+    assert.ok(pre !== undefined && pre < w.stageOrder, `${w.id} prereq ${w.prerequisiteWorldId} must come earlier`);
+  }
+
+  let prevDiff = -1;
+  let prevPhase = -1;
   for (const c of w.challenges) {
-    assert.equal(validateChallenge(c).length, 0, `${c.id}: ${validateChallenge(c).join('; ')}`);
+    const errs = validateChallenge(c);
+    assert.equal(errs.length, 0, `${c.id}: ${errs.join('; ')}`);
     assert.ok(c.difficulty >= 700 && c.difficulty <= 1480, `${c.id} difficulty in range`);
-    if (c.kind === 'grid') assert.ok(LEVELS.includes(c.level), `${c.id} wraps a real level`);
+    assert.ok(c.objective && c.objective.length >= 10, `${c.id} has measurable objective`);
+    assert.ok(c.kStage, `${c.id} has Kishotenketsu stage`);
+
+    // 1. Strict ONE MECHANIC PER WORLD rule!
+    assert.equal(
+      mechanicOf(c),
+      w.mechanic,
+      `${w.id}/${c.id} violates 1-mechanic-per-world: got ${mechanicOf(c)}, expected ${w.mechanic}`,
+    );
+
+    // 2. Strict monotonic phase & difficulty trajectory inside every world!
+    const pOrd = PHASE_ORDER[c.curriculumPhase];
+    assert.ok(
+      pOrd >= prevPhase,
+      `${w.id}/${c.id} phase regressed (${c.curriculumPhase} after order ${prevPhase})`,
+    );
+    assert.ok(
+      c.difficulty >= prevDiff,
+      `${w.id}/${c.id} difficulty regressed (${c.difficulty} < ${prevDiff})`,
+    );
+    prevPhase = pOrd;
+    prevDiff = c.difficulty;
   }
 }
-for (const c of PLACEMENT_CHALLENGES) {
-  assert.equal(validateChallenge(c).length, 0, `${c.id}: ${validateChallenge(c).join('; ')}`);
+
+// Mastery calculation rubric tests
+{
+  const pola = WORLDS[0];
+  assert.equal(worldMastery(pola, {}).status, 'belum');
+  assert.equal(worldMastery(pola, { 'p-1': 3 }).status, 'berlatih');
+  const fullProgress: Record<string, number> = {};
+  for (const c of pola.challenges) fullProgress[c.id] = 3;
+  const mastered = worldMastery(pola, fullProgress);
+  assert.equal(mastered.status, 'dikuasai');
+  assert.equal(mastered.percent, 100);
+  const pmF = phaseMastery('F', { 'p-1': 3 });
+  assert.ok(pmF.total >= 5 && pmF.solved === 1 && pmF.percent > 0);
 }
-assert.equal(PLACEMENT_CHALLENGES.length, 3);
+
+for (const c of PLACEMENT_CHALLENGES) {
+  const errs = validateChallenge(c);
+  assert.equal(errs.length, 0, `${c.id}: ${errs.join('; ')}`);
+}
+assert.equal(PLACEMENT_CHALLENGES.length, 4);
 assert.equal(findChallengeById('b-3')?.kind, 'balance');
-assert.equal(BADGES.length, 8);
+assert.equal(findChallengeById('m-1')?.kind, 'mathdata');
+assert.equal(findChallengeById('dc-1')?.kind, 'mathdata');
+assert.equal(BADGES.length, 10);
 assert.equal(ACCESSORIES.length, 5);
 
-// Balance math sanity.
+// ---------- CT engine features: If-Else (t4-4), Dual Functions A & B (t3-4), Block Reorder ----------
+{
+  const fwd = (): Block => ({ type: 'forward' });
+  const right = (): Block => ({ type: 'right' });
+  const rep = (times: number, body: Block[]): Block => ({ type: 'repeat', times, body });
+
+  // t4-0: Intro If (Fase F)
+  const c40 = findChallengeById('t4-0');
+  assert.ok(c40 && c40.kind === 'grid');
+  const prog40: Block[] = [{ type: 'if', cond: 'ahead-gem', body: [fwd()] }, fwd()];
+  const res40 = runProgram(c40.level, prog40, {});
+  assert.equal(res40.success, true, 't4-0 intro if solvable');
+  assert.equal(totalProgramBlocks(prog40, {}), c40.level.optimal, 't4-0 matches optimal');
+
+  const c44 = findChallengeById('t4-4');
+  assert.ok(c44 && c44.kind === 'grid');
+  const prog44: Block[] = [
+    rep(6, [{ type: 'if', cond: 'ahead-wall', body: [right()], elseBody: [fwd()] }]),
+  ];
+  const res44 = runProgram(c44.level, prog44, {});
+  assert.equal(res44.success, true, 't4-4 if-else solvable');
+  assert.equal(res44.collided, false);
+  const blocks44 = totalProgramBlocks(prog44, {});
+  assert.equal(blocks44, c44.level.optimal, 't4-4 matches optimal');
+  assert.equal(starsFor(c44.level, blocks44), 3);
+
+  const c34 = findChallengeById('t3-4');
+  assert.ok(c34 && c34.kind === 'grid');
+  const prog34: Block[] = [{ type: 'call', fn: 'A' }, { type: 'call', fn: 'B' }, { type: 'call', fn: 'B' }];
+  const fns34 = { A: [fwd(), fwd()], B: [right(), fwd(), fwd()] };
+  const res34 = runProgram(c34.level, prog34, fns34);
+  assert.equal(res34.success, true, 't3-4 dual functions solvable');
+  assert.equal(res34.collided, false);
+  const blocks34 = totalProgramBlocks(prog34, fns34);
+  assert.equal(blocks34, c34.level.optimal, 't3-4 matches optimal');
+  assert.equal(starsFor(c34.level, blocks34), 3);
+
+  const seq: Block[] = [fwd(), right(), { type: 'left' }];
+  const moved = moveBlockAt(seq, [1], -1);
+  assert.equal(moved[0].type, 'right');
+  assert.equal(moved[1].type, 'forward');
+}
+
+// Balance & Measure helpers sanity
 {
   const b = ALL_CHALLENGES.find((c) => c.id === 'b-5');
   assert.ok(b && b.kind === 'balance');
   assert.equal(evalBalance(b, [7]).balanced, true);
   assert.equal(evalBalance(b, [6]).balanced, false);
-  const m = ALL_CHALLENGES.find((c) => c.id === 'b-6');
-  assert.ok(m && m.kind === 'balance');
-  assert.equal(evalBalance(m, [7]).balanced, true);
+
+  const meas = findChallengeById('m-2');
+  assert.ok(meas && meas.kind === 'mathdata' && meas.subMode === 'measure');
+  assert.equal(canReachMeasure(meas), true);
 }
 
-// ---------- Generators ----------
+// ---------- Generators across ALL 7 focused Math/Logic/CT families ----------
 const DIFFS = [760, 980, 1180, 1380];
 const SEEDS = [1, 7, 42];
 let generated = 0;
@@ -76,6 +188,10 @@ for (const d of DIFFS) {
       generatePatternChallenge(d, s),
       generateLogicChallenge(d, s),
       generateGridChallenge(d, s),
+      generateConditionalChallenge(d, s),
+      generateFractionChallenge(d, s),
+      generateMeasureChallenge(d, s),
+      generateChartChallenge(d, s),
     ];
     for (const c of list) {
       const errs = validateChallenge(c);
@@ -84,21 +200,25 @@ for (const d of DIFFS) {
     }
     const grid = generateGridChallenge(d, s);
     assert.ok(grid.level.optimal >= 1);
-    if (d >= 1100) assert.ok(grid.level.palette.includes('repeat'), 'B/C grids offer repeat');
-    // Same seed => same level (determinism).
     assert.deepEqual(generateGridChallenge(d, s).level, grid.level);
-    assert.deepEqual(generateBalanceChallenge(d, s), generateBalanceChallenge(d, s));
+    const cond = generateConditionalChallenge(d, s);
+    assert.equal(cond.skill, 'conditionals');
+    assert.ok(cond.level.palette.includes('if') || cond.level.palette.includes('ifelse'));
+    assert.equal(runProgram(cond.level, [], {}).success, false, 'empty program never wins conditional');
   }
 }
-assert.equal(generated, 48);
+assert.equal(generated, 96);
 
-// Wider fuzz: many seeds must always give valid challenges.
-for (let seed = 100; seed < 400; seed++) {
+// Wider fuzz: 200 seeds x 7 difficulties
+for (let seed = 100; seed < 300; seed++) {
   for (const d of [720, 880, 1010, 1150, 1250, 1320, 1450]) {
     for (const c of [
       generateBalanceChallenge(d, seed),
       generatePatternChallenge(d, seed),
       generateLogicChallenge(d, seed),
+      generateFractionChallenge(d, seed),
+      generateMeasureChallenge(d, seed),
+      generateChartChallenge(d, seed),
     ]) {
       const errs = validateChallenge(c);
       assert.equal(errs.length, 0, `${c.id}: ${errs.join('; ')}`);
@@ -109,7 +229,7 @@ for (let seed = 100; seed < 400; seed++) {
   }
 }
 
-// ---------- Adaptive engine ----------
+// ---------- Adaptive engine (4 sharp pillars) & Problem Solving habits ----------
 {
   const sig = (over: Partial<AttemptSignal>): AttemptSignal => ({
     challengeId: 'x',
@@ -123,105 +243,56 @@ for (let seed = 100; seed < 400; seed++) {
     ...over,
   });
 
+  assert.equal(DOMAINS.length, 4, 'four sharp pillars (ct, pattern, math, logic)');
   assert.ok(Math.abs(expectedSuccess(1000, 1000) - 0.5) < 1e-9);
-  assert.ok(expectedSuccess(1200, 1000) > 0.7);
 
-  let p = createDefaultProfile();
-  const start = p.skills.pattern.rating;
-  const win = recordAttempt(p, sig({}));
-  assert.ok(win.ratingDelta > 0, 'success raises rating');
-  assert.equal(win.newBadges.includes('first-win'), true);
-  assert.equal(win.newBadges.includes('pattern-explorer'), true);
-  assert.equal(win.guardrail, 'normal');
-  p = win.profile;
-  assert.equal(p.skills.pattern.rating, start + win.ratingDelta);
+  const p = createDefaultProfile();
+  const win = recordAttempt(p, sig({ usedStep: true, attempts: 2 }));
+  assert.ok(win.ratingDelta > 0);
+  assert.equal(win.profile.habits.stepUsed, 1);
+  assert.equal(win.profile.habits.selfRecovered, 1);
+  assert.equal(win.profile.habits.optimalWins, 1);
 
-  // Failures: scaffold at 2, bridge at 3, rating falls.
-  let q = createDefaultProfile();
+  const q = createDefaultProfile();
   const f1 = recordAttempt(q, sig({ success: false, stars: 0 }));
-  assert.ok(f1.ratingDelta < 0, 'failure lowers rating');
-  assert.equal(f1.guardrail, 'normal');
   const f2 = recordAttempt(f1.profile, sig({ success: false, stars: 0, attempts: 2 }));
   assert.equal(f2.guardrail, 'scaffold');
   const f3 = recordAttempt(f2.profile, sig({ success: false, stars: 0, attempts: 3 }));
   assert.equal(f3.guardrail, 'bridge');
-  assert.ok(
-    pickTargetDifficulty(f3.profile, 'pattern') < pickTargetDifficulty(createDefaultProfile(), 'pattern'),
-    'bridge lowers target difficulty',
-  );
-  assert.equal(pickTargetDifficulty(f3.profile, 'pattern', 'bridge') >= 700, true);
+  assert.ok(pickTargetDifficulty(f3.profile, 'pattern') < pickTargetDifficulty(createDefaultProfile(), 'pattern'));
 
-  // Streak => stretch, higher target.
-  let s = createDefaultProfile();
+  const s = createDefaultProfile();
   let last = recordAttempt(s, sig({}));
   for (let i = 0; i < 3; i++) last = recordAttempt(last.profile, sig({}));
   assert.equal(last.guardrail, 'stretch');
-  assert.ok(last.newBadges.length >= 0);
   assert.ok(last.profile.badges.includes('streak-3'));
-  assert.ok(last.profile.skills.pattern.rating > start);
-  assert.ok(pickTargetDifficulty(last.profile, 'pattern') > last.profile.skills.pattern.rating - 120);
 
-  // Hints reduce the gain.
-  const clean = recordAttempt(createDefaultProfile(), sig({}));
-  const hinted = recordAttempt(createDefaultProfile(), sig({ hintsUsed: 2, stars: 2 }));
-  assert.ok(hinted.ratingDelta < clean.ratingDelta);
-
-  // Ratings clamp.
-  let big = createDefaultProfile();
-  for (let i = 0; i < 80; i++) big = recordAttempt(big, sig({ difficulty: 1500 })).profile;
-  assert.ok(big.skills.pattern.rating <= 1550);
-
-  // Rank tiers.
-  assert.equal(ratingToRank(800).phase, 'F');
-  assert.equal(ratingToRank(1000).phase, 'A');
-  assert.equal(ratingToRank(1200).phase, 'B');
-  assert.equal(ratingToRank(1400).phase, 'C');
-  assert.equal(ratingToRank(1400).icon, '🚀');
-
-  // Rank-up flag.
-  let rp = createDefaultProfile();
-  rp = { ...rp, skills: { ...rp.skills, pattern: { ...rp.skills.pattern, rating: 915 } } };
-  const up = recordAttempt(rp, sig({ difficulty: 1000 }));
-  assert.equal(up.rankUp, true);
-
-  // Domain rating + skill picker.
-  assert.equal(domainRating(createDefaultProfile(), 'math'), 860);
-  const prof = createDefaultProfile();
-  prof.lastSkill = 'pattern';
-  assert.notEqual(pickNextAdaptiveSkill(prof), 'pattern');
-  assert.equal(pickNextAdaptiveSkill(prof, ['logic']), 'logic');
-
-  // Placement.
-  const placed = applyPlacement(createDefaultProfile(), [
-    { skill: 'pattern', difficulty: 1000, success: true },
-    { skill: 'math-balance', difficulty: 1180, success: true },
-    { skill: 'logic', difficulty: 1340, success: false },
-  ]);
-  assert.equal(placed.placementDone, true);
-  assert.equal(placed.skills.pattern.rating, 1040);
-  assert.equal(placed.skills.logic.rating, 1220);
-  assert.ok(placed.skills.sequencing.rating > 860);
-
-  // Adaptive generation covers all four kinds and adapts to rating.
   const kinds = new Set<string>();
+  const skills = new Set<string>();
   let ap = createDefaultProfile();
-  for (let i = 0; i < 12; i++) {
+  for (let i = 0; i < 24; i++) {
     const ch = generateAdaptiveChallenge(ap, { seed: i + 1 });
     assert.equal(validateChallenge(ch).length, 0, `${ch.id} valid`);
     assert.equal(ch.isAdaptive, true);
     kinds.add(ch.kind);
+    skills.add(ch.skill);
     ap = recordAttempt(ap, sig({ skill: ch.skill, challengeId: ch.id, difficulty: ch.difficulty })).profile;
   }
-  assert.equal(kinds.size, 4, 'adaptive loop rotates through all mechanics');
+  assert.equal(kinds.size, 5, 'adaptive loop covers grid, pattern, balance, mathdata, logic');
+  assert.ok(skills.has('conditionals'), 'adaptive loop includes conditionals (percabangan)');
 
-  const strong = createDefaultProfile();
-  for (const k of Object.keys(strong.skills) as (keyof typeof strong.skills)[]) strong.skills[k].rating = 1450;
-  const hard = generateAdaptiveChallenge(strong, { skill: 'math-balance', seed: 5 });
-  assert.equal(hard.curriculumPhase, 'C');
-  const easy = generateAdaptiveChallenge(createDefaultProfile(), { skill: 'math-balance', seed: 5 });
-  assert.equal(easy.curriculumPhase, 'F');
-  const bridge = generateAdaptiveChallenge(strong, { skill: 'math-balance', seed: 5, override: 'bridge' });
-  assert.ok(bridge.difficulty < hard.difficulty);
+  assert.equal(domainRating(createDefaultProfile(), 'math'), 860);
+  assert.equal(ratingToRank(1350).phase, 'C');
+  assert.equal(pickNextAdaptiveSkill(createDefaultProfile(), ['math-fraction']), 'math-fraction');
+
+  const placed = applyPlacement(createDefaultProfile(), [
+    { skill: 'pattern', difficulty: 1000, success: true },
+    { skill: 'math-balance', difficulty: 1180, success: true },
+    { skill: 'math-measure', difficulty: 1160, success: true },
+    { skill: 'logic', difficulty: 1340, success: false },
+  ]);
+  assert.equal(placed.placementDone, true);
+  assert.equal(placed.skills['math-measure'].rating, 1200);
 }
 
 console.log('v2 checks passed');

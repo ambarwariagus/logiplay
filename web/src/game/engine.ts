@@ -3,7 +3,7 @@
 export type Dir = 0 | 1 | 2 | 3; // 0 up, 1 right, 2 down, 3 left
 export type Phase = 'TK' | 'SD1' | 'SD2';
 export type FunctionName = 'A' | 'B';
-export type PaletteKind = 'forward' | 'left' | 'right' | 'repeat' | 'if' | 'callA' | 'callB';
+export type PaletteKind = 'forward' | 'left' | 'right' | 'repeat' | 'if' | 'ifelse' | 'callA' | 'callB';
 export type Condition = 'ahead-wall' | 'ahead-gem' | 'ahead-goal';
 
 export interface Pos {
@@ -17,7 +17,7 @@ export type Block =
   | { type: 'left' }
   | { type: 'right' }
   | { type: 'repeat'; times: number; body: Block[] }
-  | { type: 'if'; cond: Condition; body: Block[] }
+  | { type: 'if'; cond: Condition; body: Block[]; elseBody?: Block[] }
   | { type: 'call'; fn: FunctionName };
 
 export type FunctionTable = Partial<Record<FunctionName, Block[]>>;
@@ -155,6 +155,7 @@ function execBlock(sim: Sim, block: Block, path: number[]) {
     }
     case 'if': {
       if (evalCond(sim, block.cond)) execBlocks(sim, block.body, path);
+      else if (block.elseBody) execBlocks(sim, block.elseBody, [...path, -1]);
       break;
     }
     case 'call': {

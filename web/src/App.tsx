@@ -30,13 +30,17 @@ import { useSpeech } from './hooks/useSpeech.ts';
 import { useSound } from './hooks/useSound.ts';
 import AdventureMap from './components/AdventureMap.tsx';
 import MascotBar from './components/MascotBar.tsx';
+import ProblemSolvingStrip from './components/ProblemSolvingStrip.tsx';
+import type { ProblemStep } from './components/ProblemSolvingStrip.tsx';
 import Board from './components/Board.tsx';
 import ProgramEditor from './components/ProgramEditor.tsx';
 import BalanceGame from './components/BalanceGame.tsx';
 import PatternGame from './components/PatternGame.tsx';
 import LogicGame from './components/LogicGame.tsx';
+import MathDataGame from './components/MathDataGame.tsx';
 
 type SessionMode = 'world' | 'adaptive' | 'placement';
+type AdaptiveBranch = 'bridge' | 'core' | 'stretch';
 
 interface SuccessMeta {
   stars: number;
@@ -59,7 +63,7 @@ function StarRow({ n }: { n: number }) {
   );
 }
 
-const BREAK_REMINDER_MS = 20 * 60 * 1000; // 20 minutes of active play
+const BREAK_REMINDER_MS = 20 * 60 * 1000;
 
 export default function App() {
   const [progress, setProgress] = useState<Record<string, number>>({});
@@ -70,6 +74,7 @@ export default function App() {
 
   const [view, setView] = useState<'map' | 'play'>('map');
   const [sessionMode, setSessionMode] = useState<SessionMode>('world');
+  const [adaptiveBranch, setAdaptiveBranch] = useState<AdaptiveBranch>('core');
   const [adaptiveSkillFilter, setAdaptiveSkillFilter] = useState<SkillTag | undefined>(undefined);
   const [challenge, setChallenge] = useState<Challenge>(ALL_CHALLENGES[0]);
 
@@ -86,7 +91,9 @@ export default function App() {
   const [cursor, setCursor] = useState(0);
   const [playing, setPlaying] = useState(false);
 
-  // Per-challenge UX & adaptive tracking
+  // Per-challenge UX, problem-solving cycle & adaptive tracking
+  const [psStep, setPsStep] = useState<ProblemStep>('understand');
+  const [usedStepInChallenge, setUsedStepInChallenge] = useState(false);
   const [failCount, setFailCount] = useState(0);
   const [hintsUsed, setHintsUsed] = useState(0);
   const [hintVisible, setHintVisible] = useState(false);
@@ -98,10 +105,26 @@ export default function App() {
   const [showBreakReminder, setShowBreakReminder] = useState(false);
   const startTsRef = useRef<number>(Date.now());
 
-  const { speak } = useSpeech(soundOn);
+  const { speak, stop: stopSpeech } = useSpeech(soundOn);
   const sfx = useSound(soundOn);
 
-  // Initial progress load + optional backend sync
+  const stopAudio = useCallback(() => {
+    stopSpeech();
+    sfx.stopAll();
+  }, [stopSpeech, sfx]);
+
+  const exitToMap = useCallback(() => {
+    stopAudio();
+    setPlaying(false);
+    setShowSuccess(false);
+    setView('map');
+  }, [stopAudio]);
+
+  // Bulletproof guard: leaving play screen always silences all narration & SFX.
+  useEffect(() => {
+    if (view === 'map') stopAudio();
+  }, [view, stopAudio]);
+
   useEffect(() => {
     void (async () => {
       const local = await loadProgress();
@@ -126,7 +149,6 @@ export default function App() {
     return () => window.removeEventListener('online', onOnline);
   }, []);
 
-  // Healthy natural break reminder after 20 minutes of active session
   useEffect(() => {
     const t = window.setTimeout(() => setShowBreakReminder(true), BREAK_REMINDER_MS);
     return () => window.clearTimeout(t);
@@ -145,9 +167,10 @@ export default function App() {
   }, []);
 
   const openChallenge = useCallback(
-    (next: Challenge, mode: SessionMode) => {
+    (next: Challenge, mode: SessionMode, branch: AdaptiveBranch = 'core') => {
       setChallenge(next);
       setSessionMode(mode);
+      setAdaptiveBranch(branch);
       if (next.kind === 'grid') {
         setProgram(next.level.prefilled ? structuredClone(next.level.prefilled) : []);
         setFunctions(
@@ -158,6 +181,8 @@ export default function App() {
         setFunctions({});
       }
       resetRun();
+      setPsStep('understand');
+      setUsedStepInChallenge(false);
       setFailCount(0);
       setHintsUsed(0);
       setHintVisible(false);
@@ -181,7 +206,7 @@ export default function App() {
     sfx.tap();
     setAdaptiveSkillFilter(skill);
     const next = generateAdaptiveChallenge(profile, { skill });
-    openChallenge(next, 'adaptive');
+    openChallenge(next, 'adaptive', 'core');
   }
 
   function handleStartPlacement() {
@@ -198,13 +223,14 @@ export default function App() {
       skill: challenge.skill,
       override: 'bridge',
     });
-    openChallenge(bridge, 'adaptive');
+    openChallenge(bridge, 'adaptive', 'bridge');
   }
 
   const recordWrong = useCallback(
     (msg?: string) => {
       const nextFails = failCount + 1;
       setFailCount(nextFails);
+      setPsStep('improve');
       const res = recordAttempt(profile, {
         challengeId: challenge.id,
         skill: challenge.skill,
@@ -214,6 +240,7 @@ export default function App() {
         hintsUsed,
         stars: 0,
         activeMs: Date.now() - startTsRef.current,
+        usedStep: usedStepInChallenge,
       });
       setProfile(res.profile);
       saveSkillProfile(res.profile);
@@ -227,12 +254,14 @@ export default function App() {
         speak(msg);
       }
     },
-    [failCount, profile, challenge, hintsUsed, speak],
+    [failCount, profile, challenge, hintsUsed, usedStepInChallenge, speak],
   );
 
   const handleSuccess = useCallback(
     (stars: number, attemptsCount: number) => {
+      stopAudio();
       sfx.success();
+      setPsStep('done');
       if (sessionMode === 'placement') {
         const nextResults = [
           ...placementResults,
@@ -251,13 +280,12 @@ export default function App() {
         const passed = nextResults.filter((r) => r.success).length;
         const summary = `Tes selesai! ${passed} dari ${nextResults.length} tepat. Tantangan adaptif sudah disesuaikan untukmu!`;
         setSuccessMeta({
-          stars: Math.max(1, passed),
+          stars: Math.max(1, Math.min(3, passed)),
           rankUp: false,
           newBadges: [],
           guardrail: 'normal',
           placementSummary: summary,
         });
-        speak('Hebat! Tes cepat selesai!');
         setShowSuccess(true);
         return;
       }
@@ -277,6 +305,7 @@ export default function App() {
         hintsUsed,
         stars,
         activeMs: Date.now() - startTsRef.current,
+        usedStep: usedStepInChallenge,
       });
       setProfile(res.profile);
       saveSkillProfile(res.profile);
@@ -288,10 +317,10 @@ export default function App() {
         newBadges: res.newBadges,
         guardrail: res.guardrail,
       });
-      speak('Hebat! Kamu berhasil!');
       setShowSuccess(true);
     },
     [
+      stopAudio,
       sfx,
       sessionMode,
       placementResults,
@@ -299,12 +328,11 @@ export default function App() {
       challenge,
       profile,
       hintsUsed,
+      usedStepInChallenge,
       openChallenge,
-      speak,
     ],
   );
 
-  // Finish grid execution
   const finishGrid = useCallback(
     (res: RunResult) => {
       if (challenge.kind !== 'grid') return;
@@ -316,13 +344,12 @@ export default function App() {
         recordWrong('Aduh, robot menabrak. Lihat blok yang disorot, coba perbaiki ya!');
       } else {
         sfx.oops();
-        recordWrong('Belum sampai tujuan. Coba tambah atau ubah bloknya ya!');
+        recordWrong('Belum sampai tujuan. Coba tambah atau geser bloknya ya!');
       }
     },
     [challenge, program, functions, failCount, handleSuccess, sfx, recordWrong],
   );
 
-  // Animate grid playback
   useEffect(() => {
     if (!playing || !result || challenge.kind !== 'grid') return;
     const t = window.setTimeout(() => {
@@ -337,7 +364,6 @@ export default function App() {
     return () => window.clearTimeout(t);
   }, [playing, cursor, result, challenge.kind, finishGrid, sfx]);
 
-  // Idle hint after 12s of no interaction
   useEffect(() => {
     if (view !== 'play' || playing || showSuccess) return;
     const t = window.setTimeout(() => {
@@ -351,6 +377,7 @@ export default function App() {
   function onEditorChange(nextProgram: Block[], nextFunctions: FunctionTable) {
     sfx.tap();
     resetRun();
+    setPsStep('plan');
     setProgram(nextProgram);
     setFunctions(nextFunctions);
   }
@@ -358,12 +385,14 @@ export default function App() {
   function playGrid() {
     if (challenge.kind !== 'grid') return;
     bumpIdle();
+    stopSpeech();
     sfx.tap();
     if (program.length === 0) {
       setMascotMsg('Tambahkan blok dulu ya!');
       speak('Tambahkan blok dulu ya!');
       return;
     }
+    setPsStep('test');
     setShowSuccess(false);
     setResult(runProgram(challenge.level, program, functions));
     setCursor(0);
@@ -379,6 +408,8 @@ export default function App() {
       speak('Tambahkan blok dulu ya!');
       return;
     }
+    setUsedStepInChallenge(true);
+    setPsStep('test');
     const res = result ?? runProgram(challenge.level, program, functions);
     if (!result) {
       setResult(res);
@@ -398,6 +429,7 @@ export default function App() {
     bumpIdle();
     sfx.tap();
     resetRun();
+    setPsStep('plan');
   }
 
   function handleShowHint() {
@@ -410,19 +442,20 @@ export default function App() {
   }
 
   function handleNextAfterSuccess() {
+    stopAudio();
     sfx.tap();
     if (sessionMode === 'placement') {
       const next = generateAdaptiveChallenge(profile);
-      openChallenge(next, 'adaptive');
+      openChallenge(next, 'adaptive', 'core');
       return;
     }
     if (sessionMode === 'adaptive') {
-      const override = successMeta?.guardrail === 'stretch' ? 'stretch' : undefined;
+      const isStretch = successMeta?.guardrail === 'stretch';
       const next = generateAdaptiveChallenge(profile, {
         skill: adaptiveSkillFilter,
-        override,
+        override: isStretch ? 'stretch' : undefined,
       });
-      openChallenge(next, 'adaptive');
+      openChallenge(next, 'adaptive', isStretch ? 'stretch' : 'core');
       return;
     }
     const w = worldOf(challenge);
@@ -433,7 +466,7 @@ export default function App() {
         return;
       }
     }
-    setView('map');
+    exitToMap();
   }
 
   if (view === 'map') {
@@ -494,11 +527,18 @@ export default function App() {
     challenge.kind === 'grid' &&
     ((challenge.id === 't1-1' && program.length === 0) || idleAlert);
 
+  const adaptiveLabel =
+    adaptiveBranch === 'bridge'
+      ? '🌱 Pemanasan'
+      : adaptiveBranch === 'stretch'
+        ? '🌟 Tantangan Bintang'
+        : '🧭 Pas Untukmu';
+
   const modeBadge =
     sessionMode === 'placement'
       ? `🚀 Tes Cepat (${placementIdx + 1}/${PLACEMENT_CHALLENGES.length})`
       : sessionMode === 'adaptive'
-        ? `🧭 Adaptif · ${PHASE_META[challenge.curriculumPhase]}`
+        ? `${adaptiveLabel} · ${PHASE_META[challenge.curriculumPhase]}`
         : `${challenge.isBoss ? '👑 Boss · ' : ''}${PHASE_META[challenge.curriculumPhase]}`;
 
   return (
@@ -506,10 +546,7 @@ export default function App() {
       <header className="topbar">
         <button
           className="icon-btn"
-          onClick={() => {
-            sfx.tap();
-            setView('map');
-          }}
+          onClick={exitToMap}
           aria-label="Kembali ke peta"
         >
           ⬅
@@ -541,6 +578,12 @@ export default function App() {
           speak(mascotMsg || challenge.intro);
         }}
         onHint={handleShowHint}
+      />
+
+      <ProblemSolvingStrip
+        step={psStep}
+        pillarTags={challenge.pillarTags}
+        objective={challenge.objective}
       />
 
       {failCount >= 3 && !showSuccess && sessionMode !== 'placement' && (
@@ -589,6 +632,7 @@ export default function App() {
             challenge={challenge}
             avatar={avatar}
             sfx={sfx}
+            stopSpeech={stopSpeech}
             onWrong={() => {
               bumpIdle();
               recordWrong();
@@ -606,6 +650,7 @@ export default function App() {
             challenge={challenge}
             avatar={avatar}
             sfx={sfx}
+            stopSpeech={stopSpeech}
             onWrong={() => {
               bumpIdle();
               recordWrong();
@@ -623,6 +668,25 @@ export default function App() {
             challenge={challenge}
             avatar={avatar}
             sfx={sfx}
+            stopSpeech={stopSpeech}
+            onWrong={() => {
+              bumpIdle();
+              recordWrong();
+            }}
+            onComplete={(wrong) => {
+              const stars = wrong === 0 && hintsUsed === 0 ? 3 : wrong <= 1 ? 2 : 1;
+              handleSuccess(stars, wrong + 1);
+            }}
+          />
+        )}
+
+        {challenge.kind === 'mathdata' && (
+          <MathDataGame
+            key={challenge.id}
+            challenge={challenge}
+            avatar={avatar}
+            sfx={sfx}
+            stopSpeech={stopSpeech}
             onWrong={() => {
               bumpIdle();
               recordWrong();
@@ -662,13 +726,7 @@ export default function App() {
               <button className="ctrl play" onClick={handleNextAfterSuccess}>
                 {sessionMode === 'adaptive' ? 'Tantangan Berikutnya ▶' : 'Lanjut ▶'}
               </button>
-              <button
-                className="ctrl"
-                onClick={() => {
-                  sfx.tap();
-                  setView('map');
-                }}
-              >
+              <button className="ctrl" onClick={exitToMap}>
                 Peta
               </button>
             </div>

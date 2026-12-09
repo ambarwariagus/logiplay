@@ -416,6 +416,64 @@ function selectNextChallenge(
 
 ---
 
+## 10. Keputusan Desain: Fokus Matematika, Logika & CT vs STEM Luas (Opsi A)
+
+Setelah evaluasi lanjutan terhadap beban kognitif anak usia 4–12 tahun dan benchmark produk global, diputuskan untuk **tidak memasukkan label maupun konten STEM lintas-disiplin (khususnya Sains/IPA seperti rangkaian listrik)** sebagai pilar terpisah, dan menajamkan cakupan pada **Matematika, Logika, Berpikir Komputasional (CT), dan Problem Solving (Opsi A)**.
+
+### Dasar Riset
+1. **Cognitive Load Theory & *Mastery Learning*:** Fokus sempit & mendalam (*vertical depth*) menekan *extraneous load* dan *split-attention* pada anak TK–SD yang bermain mandiri, mempercepat pembentukan *schema*, dan membuat pengukuran *Skill-Elo* lebih akurat (tidak tercampur fakta sains).
+2. **Prinsip Prasyarat (*Prerequisite Rule*):** Simulasi STEM multidisiplin paling efektif *setelah* fondasi matematika, logika, dan pemecahan masalah dikuasai.
+3. **Benchmark Produk Anak Global:** Produk tersukses untuk TK–SD memilih fokus tajam — **ST Math** (matematika spasial visual), **DragonBox** (bilangan, aljabar, geometri), **Beast Academy** (matematika & problem solving), dan **Lightbot** (algoritma CT) — sementara **Brilliant.org** (STEM luas) menyasar remaja dan dewasa.
+4. **Keselarasan 5 Elemen Matematika SD Kurikulum Merdeka:**
+   - **Bilangan** → pencacahan, operasi hitung, dan **pecahan visual** (`fraction`).
+   - **Aljabar** → kesetaraan timbangan (`=`), kotak misteri, dan **pola gambar/bilangan** (`balance`, `pattern`).
+   - **Pengukuran** → **gelas ukur / takaran** (`measure`).
+   - **Geometri** → bentuk, arah relatif, dan **koordinat grid** (`grid`).
+   - **Analisis Data & Peluang** → **piktogram & diagram batang** (`chart`).
+
+### Keputusan Arsitektur Terapan (6 Dunia, 4 Pilar)
+- **4 Pilar Utama:** `Algoritma (CT)`, `Pola & Loop`, `Matematika` (Bilangan, Aljabar, Pecahan, Pengukuran), dan `Logika & Data` (Klasifikasi, `Jika/Selain itu`, Deduksi, Grafik).
+- **6 Dunia Petualangan:** *Lembah Langkah*, *Hutan Irama*, *Timbangan Awan* (kini mencakup Timbangan + Pecahan + Pengukuran), *Gerbang Saring* (termasuk `Jika/Selain itu`), *Pulau Rakit* (termasuk `Paket A & B`), dan *Menara Detektif* (Debugging + Grafik Data + Deduksi).
+- **Siklus Problem Solving:** Indikator 4 tahap (`Pahami → Susun → Uji → Perbaiki`) dan *stealth assessment* kebiasaan (*Uji Bertahap*, *Pantang Menyerah*, *Solusi Optimal*) tetap dipertahankan.
+
+---
+
+## 11. Riset Struktur Lintasan Belajar, Konsistensi Mekanik & Keterukuran
+
+Setelah mengaudit versi sebelumnya, ditemukan 3 masalah struktural yang diperbaiki berdasarkan riset pedagogis dan desain level:
+
+### 11.1 Aturan *"One Mechanic Per World"* (Konsistensi Mekanik)
+- **Masalah sebelumnya:** Satu dunia mencampur beberapa tipe permainan berbeda (mis. Jembatan Pola + Robot di *Hutan Irama*; Timbangan + Pecahan + Gelas Ukur di *Timbangan Awan*; Sortir + Deduksi + Robot di *Gerbang Saring*).
+- **Dasar Riset (*Cognitive Load Theory* & *Mechanic Consistency*):** Mencampur mekanik dalam satu dunia menimbulkan *extraneous cognitive load* dan *mechanic dilution* — anak harus terus belajar ulang aturan UI alih-alih memperdalam konsep. Memisahkan **1 dunia = tepat 1 mekanik murni** membuat seluruh memori kerja anak terfokus pada penguasaan konsep (*germane load*).
+
+### 11.2 Urutan Lintasan Belajar (*Learning Trajectories*)
+Urutan dunia dan level kini disusun ketat mengikuti dua kerangka perkembangan riset:
+- **Clements & Sarama (*Early Math Learning Trajectories*):** *Pola (AB → ABC → Loncat → Pola Tumbuh)* → *Pencacahan & Kesetaraan (`=`)* → *Pecahan (Berbagi sama rata → Pecahan satuan → Senilai)* → *Pengukuran (Takaran tidak baku → Baku `ml` → Multi-langkah)* → *Analisis Data (Piktogram → Diagram batang → Selisih & Total)*.
+- **CSTA K–5 (*Computational Thinking Progression*):** *Sequencing (Urutan)* → *Introductory Debugging* → *Loops (Perulangan)* → *Klasifikasi & Logika (`DAN/BUKAN`)* → *Functions (Dekomposisi Paket A & B) & Conditionals (`Jika/Selain Itu`)* → *Penalaran Deduktif*.
+
+### 11.3 Struktur 3 Bagian × 10 Dunia Murni & *Kishōtenketsu*
+Setiap dunia menerapkan alur 4 tahap **Kishōtenketsu** (`🌱 Ki` Kenalkan → `🛠️ Sho` Latih → `⚡ Ten` Variasi → `👑 Ketsu` Ujian Boss) dengan **kurva fase (`F ≤ A ≤ B ≤ C`) dan rating kesulitan yang monotonik ketat** (diverifikasi otomatis oleh unit test):
+
+| Bagian | Tahap & Dunia | 1 Mekanik Murni | Prasyarat Disarankan | Cakupan Fase |
+| :--- | :--- | :--- | :--- | :--- |
+| **1. Fondasi** | Tahap 1 · Hutan Pola | Jembatan Pola | — | F → C (5 level) |
+| **1. Fondasi** | Tahap 2 · Lembah Robot | Blok Robot Dasar (Urutan, Debug, Loop) | Hutan Pola | F → B (12 level) |
+| **1. Fondasi** | Tahap 3 · Timbangan Awan | Timbangan Kesetaraan | Hutan Pola | F → C (6 level) |
+| **2. Mat & Data** | Tahap 4 · Taman Pecahan | Pecahan Visual | Timbangan Awan | F → C (5 level) |
+| **2. Mat & Data** | Tahap 5 · Gelas Takaran | Gelas Ukur | Timbangan Awan | F → C (5 level) |
+| **2. Mat & Data** | Tahap 6 · Kebun Data | Grafik & Piktogram | Timbangan Awan | F → C (5 level) |
+| **3. Logika Lanjut** | Tahap 7 · Gerbang Sortir | Penyortir Logika | Hutan Pola | F → C (5 level) |
+| **3. Logika Lanjut** | Tahap 8 · Pulau Percabangan | Blok Kondisi (`Jika` & `Jika / Selain Itu`) | Lembah Robot | F → C (5 level) |
+| **3. Logika Lanjut** | Tahap 9 · Pulau Fungsi | Blok Paket Fungsi (`Paket A & B`) | Pulau Percabangan | A → C (4 level) |
+| **3. Logika Lanjut** | Tahap 10 · Menara Detektif | Detektif Deduksi | Gerbang Sortir | A → C (4 level) |
+
+### 11.4 Keterukuran Penguasaan (*Mastery Measurement*)
+- **Tujuan Belajar Terukur (`objective`):** Setiap dari 56 level memiliki satu tujuan belajar eksplisit yang tampak pada layar bermain.
+- **Rubrik Penguasaan Dunia:** Dihitung otomatis dari persentase bintang dan kelulusan *Ketsu* (Boss): `Belum Mulai` → `Sedang Berlatih` → `Tuntas ✓` (≥70% level + Boss lulus) → `Dikuasai ★★★` (100% level + ≥85% bintang + Boss lulus).
+- **Laporan Penguasaan Fase (`F/A/B/C`) & Kebiasaan Problem Solving:** Tersedia di modal *Laporan Penguasaan* tanpa mengumpulkan PII.
+
+---
+
 ## Lampiran: Langkah selanjutnya yang disarankan
 
 1. Jawab pertanyaan terbuka di §8.

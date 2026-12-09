@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useRef } from 'react';
 
 export interface Sfx {
   tap: () => void;
@@ -6,13 +6,28 @@ export interface Sfx {
   gem: () => void;
   success: () => void;
   oops: () => void;
+  stopAll: () => void;
 }
 
 type Note = { f: number; t: number; d: number; type?: OscillatorType; v?: number };
 
-// Soft synthesized effects via Web Audio. Silent when disabled or unsupported.
+// Soft synthesized effects via Web Audio. Silent when disabled or unsupported,
+// and stops all active oscillators immediately on stopAll(), mute, tab hide, or exit.
 export function useSound(enabled: boolean): Sfx {
   const ctxRef = useRef<AudioContext | null>(null);
+  const activeRef = useRef<Set<OscillatorNode>>(new Set());
+
+  const stopAll = useCallback(() => {
+    for (const osc of activeRef.current) {
+      try {
+        osc.stop();
+        osc.disconnect();
+      } catch {
+        /* already stopped */
+      }
+    }
+    activeRef.current.clear();
+  }, []);
 
   const play = useCallback(
     (notes: Note[]) => {
@@ -36,6 +51,16 @@ export function useSound(enabled: boolean): Sfx {
           gain.gain.exponentialRampToValueAtTime(peak, now + n.t + 0.02);
           gain.gain.exponentialRampToValueAtTime(0.0001, now + n.t + n.d);
           osc.connect(gain).connect(ctx.destination);
+          activeRef.current.add(osc);
+          osc.onended = () => {
+            activeRef.current.delete(osc);
+            try {
+              osc.disconnect();
+              gain.disconnect();
+            } catch {
+              /* ignore */
+            }
+          };
           osc.start(now + n.t);
           osc.stop(now + n.t + n.d + 0.05);
         }
@@ -45,6 +70,26 @@ export function useSound(enabled: boolean): Sfx {
     },
     [enabled],
   );
+
+  useEffect(() => {
+    if (!enabled) stopAll();
+  }, [enabled, stopAll]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof document === 'undefined') return;
+    const onVisibility = () => {
+      if (document.hidden) stopAll();
+    };
+    window.addEventListener('pagehide', stopAll);
+    window.addEventListener('beforeunload', stopAll);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      stopAll();
+      window.removeEventListener('pagehide', stopAll);
+      window.removeEventListener('beforeunload', stopAll);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [stopAll]);
 
   return useMemo<Sfx>(
     () => ({
@@ -67,7 +112,8 @@ export function useSound(enabled: boolean): Sfx {
           { f: 330, t: 0, d: 0.15, type: 'triangle' },
           { f: 262, t: 0.14, d: 0.22, type: 'triangle' },
         ]),
+      stopAll,
     }),
-    [play],
+    [play, stopAll],
   );
 }

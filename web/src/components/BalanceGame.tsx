@@ -32,7 +32,13 @@ function Token({ t, guess }: { t: BalanceToken; guess: number | null }): ReactNo
   }
 }
 
-export default function BalanceGame({ challenge: c, sfx, onWrong, onComplete }: GameProps<BalanceChallenge>) {
+export default function BalanceGame({
+  challenge: c,
+  sfx,
+  stopSpeech,
+  onWrong,
+  onComplete,
+}: GameProps<BalanceChallenge>) {
   const [selected, setSelected] = useState<number[]>([]);
   const [locked, setLocked] = useState(false);
   const [wrong, setWrong] = useState(0);
@@ -81,6 +87,7 @@ export default function BalanceGame({ challenge: c, sfx, onWrong, onComplete }: 
     const res = evalBalance(c, next);
     setLocked(true);
     if (res.balanced) {
+      stopSpeech();
       setNote('Seimbang! Hebat!');
       later(() => onComplete(wrong), 900);
     } else {

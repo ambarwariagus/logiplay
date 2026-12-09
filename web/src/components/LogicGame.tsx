@@ -2,7 +2,13 @@ import { useEffect, useRef, useState } from 'react';
 import type { LogicChallenge } from '../game/types.ts';
 import type { GameProps } from './gameProps.ts';
 
-export default function LogicGame({ challenge: c, sfx, onWrong, onComplete }: GameProps<LogicChallenge>) {
+export default function LogicGame({
+  challenge: c,
+  sfx,
+  stopSpeech,
+  onWrong,
+  onComplete,
+}: GameProps<LogicChallenge>) {
   // Sort mode state
   const [idx, setIdx] = useState(0);
   const [wrong, setWrong] = useState(0);
@@ -38,6 +44,7 @@ export default function LogicGame({ challenge: c, sfx, onWrong, onComplete }: Ga
         const nextIdx = idx + 1;
         setIdx(nextIdx);
         if (nextIdx >= sortC.items.length) {
+          stopSpeech();
           setLocked(true);
           later(() => onComplete(wrong), 550);
         }
@@ -124,6 +131,7 @@ export default function LogicGame({ challenge: c, sfx, onWrong, onComplete }: Ga
   function pickCandidate(id: string) {
     if (locked || pickedRight || eliminated.includes(id)) return;
     if (id === deduceC.answerId) {
+      stopSpeech();
       sfx.gem();
       setPickedRight(true);
       setLocked(true);

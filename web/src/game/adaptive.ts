@@ -1,4 +1,6 @@
-// Adaptive difficulty: Elo rating per skill + rule-based guardrails. Pure TS, runs offline in the client.
+// Adaptive difficulty: Elo rating per skill + rule-based guardrails + Problem Solving stealth habits.
+// Focused 4-pillar model: Algoritma (CT), Pola & Loop, Matematika (5 elemen), Logika & Data.
+// Pure TS, runs offline in the client.
 import type { CurriculumPhase, DomainId, SkillTag } from './types.ts';
 
 export interface SkillRating {
@@ -21,11 +23,22 @@ export interface AttemptSignal {
   hintsUsed: number;
   stars: number;
   activeMs: number;
+  usedStep?: boolean;
+}
+
+export interface ProblemSolvingHabits {
+  /** Used Step-by-Step testing / planning before running. */
+  stepUsed: number;
+  /** Succeeded after 1 or more earlier mistakes (resilience / self-recovery). */
+  selfRecovered: number;
+  /** Achieved 3-star optimal efficiency. */
+  optimalWins: number;
 }
 
 export interface PlayerSkillProfile {
-  schemaVersion: 1;
+  schemaVersion: 2;
   skills: Record<SkillTag, SkillRating>;
+  habits: ProblemSolvingHabits;
   totalSolved: number;
   badges: string[];
   placementDone: boolean;
@@ -42,11 +55,23 @@ export const ALL_SKILLS: SkillTag[] = [
   'debugging',
   'pattern',
   'math-balance',
+  'math-fraction',
+  'math-measure',
   'logic',
+  'data-chart',
 ];
 
-/** Skills the procedural generator can produce challenges for. */
-export const ADAPTIVE_SKILLS: SkillTag[] = ['sequencing', 'pattern', 'math-balance', 'logic'];
+/** Skills the procedural generator can produce challenges for (covers all 4 pillars incl. conditionals). */
+export const ADAPTIVE_SKILLS: SkillTag[] = [
+  'sequencing',
+  'conditionals',
+  'pattern',
+  'math-balance',
+  'math-fraction',
+  'math-measure',
+  'logic',
+  'data-chart',
+];
 
 export const SKILL_DOMAIN: Record<SkillTag, DomainId> = {
   sequencing: 'ct',
@@ -56,14 +81,17 @@ export const SKILL_DOMAIN: Record<SkillTag, DomainId> = {
   debugging: 'ct',
   pattern: 'pattern',
   'math-balance': 'math',
+  'math-fraction': 'math',
+  'math-measure': 'math',
   logic: 'logic',
+  'data-chart': 'logic',
 };
 
 export const DOMAIN_META: Record<DomainId, { label: string; icon: string }> = {
-  ct: { label: 'Algoritma', icon: '🧭' },
-  pattern: { label: 'Pola', icon: '🎵' },
+  ct: { label: 'Algoritma (CT)', icon: '🧭' },
+  pattern: { label: 'Pola & Loop', icon: '🎵' },
   math: { label: 'Matematika', icon: '⚖️' },
-  logic: { label: 'Logika', icon: '🔮' },
+  logic: { label: 'Logika & Data', icon: '🔮' },
 };
 
 export const DOMAINS: DomainId[] = ['ct', 'pattern', 'math', 'logic'];
@@ -71,7 +99,6 @@ export const DOMAINS: DomainId[] = ['ct', 'pattern', 'math', 'logic'];
 export const START_RATING = 860;
 const MIN_RATING = 650;
 const MAX_RATING = 1550;
-/** Target difficulty sits this far under player rating => expected success around two thirds or better. */
 const TARGET_OFFSET = 120;
 
 export function createDefaultProfile(): PlayerSkillProfile {
@@ -87,7 +114,14 @@ export function createDefaultProfile(): PlayerSkillProfile {
       lastPlayedAt: 0,
     };
   }
-  return { schemaVersion: 1, skills, totalSolved: 0, badges: [], placementDone: false };
+  return {
+    schemaVersion: 2,
+    skills,
+    habits: { stepUsed: 0, selfRecovered: 0, optimalWins: 0 },
+    totalSolved: 0,
+    badges: [],
+    placementDone: false,
+  };
 }
 
 export function expectedSuccess(playerRating: number, challengeDifficulty: number): number {
@@ -119,15 +153,18 @@ function badgesFor(p: PlayerSkillProfile): string[] {
   const solved = (...s: SkillTag[]) => s.some((k) => p.skills[k].solved > 0);
   if (p.totalSolved >= 1) out.push('first-win');
   if (ALL_SKILLS.some((s) => p.skills[s].streak >= 3)) out.push('streak-3');
-  const math = solved('math-balance');
-  const pattern = solved('pattern', 'loops');
-  const logic = solved('logic', 'conditionals');
   const ct = solved('sequencing', 'functions', 'debugging');
-  if (math) out.push('math-explorer');
-  if (pattern) out.push('pattern-explorer');
-  if (logic) out.push('logic-explorer');
+  const pattern = solved('pattern', 'loops');
+  const math = solved('math-balance', 'math-fraction', 'math-measure');
+  const logic = solved('logic', 'conditionals', 'data-chart');
+  const data = solved('data-chart');
   if (ct) out.push('ct-explorer');
-  if (math && pattern && logic && ct) out.push('all-pillars');
+  if (pattern) out.push('pattern-explorer');
+  if (math) out.push('math-explorer');
+  if (logic) out.push('logic-explorer');
+  if (data) out.push('data-explorer');
+  if (ct && pattern && math && logic) out.push('all-pillars');
+  if (p.habits.selfRecovered >= 2) out.push('resilient-hero');
   if (p.totalSolved >= 10) out.push('master-10');
   return out;
 }
@@ -151,7 +188,6 @@ export function recordAttempt(
 
   let K = prev.attempts < 5 ? 64 : prev.attempts < 15 ? 40 : 24;
   if (signal.success && signal.stars >= 3 && signal.hintsUsed === 0 && prev.streak >= 2) K *= 1.35;
-  // Repeated failures inside one challenge should not crater the rating.
   if (!signal.success && signal.attempts > 1) K *= 0.5;
 
   const rating = clamp(Math.round(prev.rating + K * (S - E)), MIN_RATING, MAX_RATING);
@@ -166,9 +202,16 @@ export function recordAttempt(
     lastPlayedAt: Date.now(),
   };
 
+  const habits: ProblemSolvingHabits = {
+    stepUsed: profile.habits.stepUsed + (signal.usedStep ? 1 : 0),
+    selfRecovered: profile.habits.selfRecovered + (signal.success && signal.attempts > 1 ? 1 : 0),
+    optimalWins: profile.habits.optimalWins + (signal.success && signal.stars >= 3 ? 1 : 0),
+  };
+
   const merged: PlayerSkillProfile = {
     ...profile,
     skills: { ...profile.skills, [signal.skill]: next },
+    habits,
     totalSolved: profile.totalSolved + (signal.success ? 1 : 0),
     lastSkill: signal.skill,
   };

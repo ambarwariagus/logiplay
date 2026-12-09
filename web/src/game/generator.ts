@@ -1,5 +1,5 @@
 // Procedural challenge generators. Deterministic per (difficulty, seed) and verified by construction/solver.
-import type { Block, Level, Phase, Pos } from './engine.ts';
+import type { Block, Condition, Level, Phase, Pos } from './engine.ts';
 import { runProgram } from './engine.ts';
 import { totalProgramBlocks } from './program.ts';
 import type { PlayerSkillProfile } from './adaptive.ts';
@@ -17,6 +17,9 @@ import type {
   LogicChallenge,
   LogicDeduceChallenge,
   LogicSortChallenge,
+  ChartChallenge,
+  FractionChallenge,
+  MeasureChallenge,
   PatternChallenge,
   PatternTile,
   SkillTag,
@@ -777,6 +780,470 @@ export function generateGridChallenge(difficulty: number, seed: number): GridCha
   return fallbackGrid(difficulty, seed);
 }
 
+// ---------- Conditionals (Percabangan: Jika & Jika / Selain Itu) ----------
+export function generateConditionalChallenge(difficulty: number, seed: number): GridChallenge {
+  const r = mulberry32(seed);
+  const phase = phaseOf(difficulty);
+  const dirs: (0 | 1 | 2 | 3)[] = [0, 1, 2, 3];
+  const stepVec: readonly (readonly [number, number])[] = [
+    [0, -1],
+    [1, 0],
+    [0, 1],
+    [-1, 0],
+  ];
+
+  // Phase F & A: gem-line conditional (Jika ada permata -> Maju)
+  if (phase === 'F' || phase === 'A') {
+    const len = phase === 'F' ? int(r, 2, 3) : int(r, 3, 4);
+    const dir = pick(r, dirs);
+    const [dx, dy] = stepVec[dir];
+    const startX = dx === 1 ? 0 : dx === -1 ? SIZE - 1 : int(r, 1, SIZE - 2);
+    const startY = dy === 1 ? 0 : dy === -1 ? SIZE - 1 : int(r, 1, SIZE - 2);
+    const gems: Pos[] = [];
+    for (let i = 1; i <= len; i++) gems.push({ x: startX + dx * i, y: startY + dy * i });
+    const goal = gems[gems.length - 1];
+    const solution: Block[] = [
+      rep(len, [{ type: 'if', cond: 'ahead-gem', body: [fwd()] }]),
+    ];
+    const level: Level = {
+      id: `gen-cond-${seed}-${Math.round(difficulty)}`,
+      topicId: 'percabangan',
+      title: phase === 'F' ? 'Jika Ada Permata' : 'Ikuti Permata',
+      phase: OLD_PHASE[phase],
+      width: SIZE,
+      height: SIZE,
+      start: { x: startX, y: startY, dir },
+      goal,
+      walls: [],
+      gems,
+      palette: ['forward', 'repeat', 'if'],
+      conditions: ['ahead-gem'] as Condition[],
+      optimal: totalProgramBlocks(solution, {}),
+      intro: 'Maju hanya jika di depan ada permata! Pakai blok Jika di dalam Ulangi.',
+      hint: `Ulangi ${len} kali: Jika di depan ada permata, Maju.`,
+    };
+    const verified = runProgram(level, solution, {});
+    if (verified.success && !verified.collided) {
+      return {
+        id: level.id,
+        worldId: 'percabangan',
+        kind: 'grid',
+        skill: 'conditionals',
+        objective: 'Menggunakan blok kondisi Jika di dalam perulangan',
+        pillarTags: ['CT', 'L'],
+        difficulty,
+        curriculumPhase: phase,
+        title: level.title,
+        intro: level.intro,
+        hint: level.hint,
+        level,
+      };
+    }
+  }
+
+  // Phase B (if ahead-wall -> turn, then fwd) & Phase C (if-else ahead-wall -> turn else fwd)
+  const useElse = phase === 'C';
+  for (let attempt = 0; attempt < 40; attempt++) {
+    const turn: 'left' | 'right' = pick(r, ['left', 'right'] as const);
+    const leg1 = int(r, 2, 3);
+    const leg2 = int(r, 1, 2);
+    const startDir = pick(r, dirs);
+    const [dx1, dy1] = stepVec[startDir];
+    const nextDir = ((startDir + (turn === 'right' ? 1 : 3)) % 4) as 0 | 1 | 2 | 3;
+    const [dx2, dy2] = stepVec[nextDir];
+
+    const startX = int(r, 0, SIZE - 1);
+    const startY = int(r, 0, SIZE - 1);
+    const cornerX = startX + dx1 * leg1;
+    const cornerY = startY + dy1 * leg1;
+    const wallX = cornerX + dx1;
+    const wallY = cornerY + dy1;
+    const goalX = cornerX + dx2 * leg2;
+    const goalY = cornerY + dy2 * leg2;
+
+    const inBounds = (x: number, y: number) => x >= 0 && y >= 0 && x < SIZE && y < SIZE;
+    if (!inBounds(cornerX, cornerY) || !inBounds(goalX, goalY)) continue;
+
+    // Wall can be an explicit rock in bounds OR board edge (ahead-wall detects both!).
+    const walls: Pos[] = inBounds(wallX, wallY) ? [{ x: wallX, y: wallY }] : [];
+    const gems: Pos[] = [{ x: startX + dx1, y: startY + dy1 }];
+    const steps = useElse ? leg1 + 1 + leg2 : leg1 + leg2;
+    const solution: Block[] = useElse
+      ? [rep(steps, [{ type: 'if', cond: 'ahead-wall', body: [turnBlock(turn)], elseBody: [fwd()] }])]
+      : [rep(steps, [{ type: 'if', cond: 'ahead-wall', body: [turnBlock(turn)] }, fwd()])];
+
+    const level: Level = {
+      id: `gen-cond-${seed}-${Math.round(difficulty)}`,
+      topicId: 'percabangan',
+      title: useElse ? 'Jika / Selain Itu' : 'Belok Saat Ada Tembok',
+      phase: OLD_PHASE[phase],
+      width: SIZE,
+      height: SIZE,
+      start: { x: startX, y: startY, dir: startDir },
+      goal: { x: goalX, y: goalY },
+      walls,
+      gems,
+      palette: useElse
+        ? ['forward', 'left', 'right', 'repeat', 'ifelse']
+        : ['forward', 'left', 'right', 'repeat', 'if'],
+      conditions: ['ahead-wall'] as Condition[],
+      optimal: totalProgramBlocks(solution, {}),
+      intro: useElse
+        ? `Pakai Jika / Selain Itu! Jika ada tembok belok ${turn === 'right' ? 'kanan' : 'kiri'}, selain itu maju.`
+        : `Jika di depan ada tembok, belok ${turn === 'right' ? 'kanan' : 'kiri'}, lalu terus maju!`,
+      hint: useElse
+        ? `Ulangi ${steps} kali: Jika ada tembok → Belok ${turn === 'right' ? 'Kanan' : 'Kiri'}, Selain itu → Maju.`
+        : `Ulangi ${steps} kali: Jika ada tembok → Belok ${turn === 'right' ? 'Kanan' : 'Kiri'}, lalu Maju.`,
+    };
+    const verify = runProgram(level, solution, {});
+    if (verify.success && !verify.collided) {
+      return {
+        id: level.id,
+        worldId: 'percabangan',
+        kind: 'grid',
+        skill: 'conditionals',
+        objective: useElse
+          ? 'Menggunakan percabangan Jika–Selain Itu di dalam perulangan'
+          : 'Menghindari rintangan dengan blok kondisi Jika di dalam perulangan',
+        pillarTags: ['CT', 'L', 'PS'],
+        difficulty,
+        curriculumPhase: phase,
+        title: level.title,
+        intro: level.intro,
+        hint: level.hint,
+        level,
+      };
+    }
+  }
+
+  // Deterministic guaranteed fallback (exact t4-4 geometry)
+  const fallbackSol: Block[] = [
+    rep(6, [{ type: 'if', cond: 'ahead-wall', body: [turnBlock('right')], elseBody: [fwd()] }]),
+  ];
+  const fbLevel: Level = {
+    id: `gen-cond-${seed}-${Math.round(difficulty)}`,
+    topicId: 'percabangan',
+    title: 'Jika / Selain Itu',
+    phase: OLD_PHASE[phase],
+    width: SIZE,
+    height: SIZE,
+    start: { x: 0, y: 0, dir: 1 },
+    goal: { x: 3, y: 2 },
+    walls: [{ x: 4, y: 0 }],
+    gems: [{ x: 2, y: 0 }],
+    palette: ['forward', 'right', 'repeat', 'ifelse'],
+    conditions: ['ahead-wall'],
+    optimal: totalProgramBlocks(fallbackSol, {}),
+    intro: 'Jika di depan ada tembok, belok kanan; selain itu maju!',
+    hint: 'Ulangi 6 kali: Jika ada tembok → Belok Kanan, Selain itu → Maju.',
+  };
+  return {
+    id: fbLevel.id,
+    worldId: 'percabangan',
+    kind: 'grid',
+    skill: 'conditionals',
+    objective: 'Menggunakan percabangan Jika–Selain Itu di dalam perulangan',
+    pillarTags: ['CT', 'L', 'PS'],
+    difficulty,
+    curriculumPhase: phase,
+    title: fbLevel.title,
+    intro: fbLevel.intro,
+    hint: fbLevel.hint,
+    level: fbLevel,
+  };
+}
+
+// ---------- Matematika: Pecahan (Bilangan) ----------
+export function generateFractionChallenge(difficulty: number, seed: number): FractionChallenge {
+  const r = mulberry32(seed);
+  const phase = phaseOf(difficulty);
+  const base = {
+    id: `gen-frac-${seed}-${Math.round(difficulty)}`,
+    worldId: 'matematika',
+    skill: 'math-fraction' as SkillTag,
+    difficulty,
+    curriculumPhase: phase,
+    kind: 'mathdata' as const,
+    subMode: 'fraction' as const,
+    pillarTags: ['M', 'PS'] as ('M' | 'PS')[],
+  };
+
+  if (phase === 'F') {
+    const totalParts = pick(r, [2, 4]);
+    const targetParts = totalParts === 2 ? 1 : pick(r, [1, 2]);
+    return {
+      ...base,
+      title: 'Bagi Kue Rata',
+      totalParts,
+      targetParts,
+      promptLabel: targetParts === 1 && totalParts === 2 ? 'Setengah (1/2)' : `${targetParts}/${totalParts}`,
+      unitEmoji: pick(r, ['🍕', '🍰', '🍫']),
+      visual: 'pizza',
+      intro: `Ketuk potongan agar tepat ${targetParts} dari ${totalParts} bagian terisi!`,
+      hint: `Hitung ${targetParts} potongan lalu tekan Cek Jawaban.`,
+    };
+  }
+
+  if (phase === 'A') {
+    const totalParts = pick(r, [3, 4]);
+    const targetParts = int(r, 1, totalParts - 1);
+    return {
+      ...base,
+      title: 'Pecahan Bagian',
+      totalParts,
+      targetParts,
+      promptLabel: `${targetParts}/${totalParts}`,
+      unitEmoji: pick(r, ['🍕', '🍫', '⭐']),
+      visual: 'bar',
+      intro: `Warnai tepat ${targetParts}/${totalParts} bagian kotak!`,
+      hint: `Ketuk ${targetParts} kotak dari ${totalParts} kotak yang ada.`,
+    };
+  }
+
+  if (phase === 'B') {
+    const totalParts = 6;
+    const targetParts = pick(r, [2, 3, 4, 5]);
+    const equiv = targetParts === 3 ? '1/2 (= 3/6)' : targetParts === 2 ? '1/3 (= 2/6)' : `${targetParts}/6`;
+    return {
+      ...base,
+      title: 'Pecahan Senilai',
+      totalParts,
+      targetParts,
+      promptLabel: equiv,
+      unitEmoji: '🟦',
+      visual: 'bar',
+      intro: `Isi kotak yang senilai dengan ${equiv}!`,
+      hint: `Dari 6 bagian sama besar, pilih tepat ${targetParts} bagian.`,
+    };
+  }
+
+  const num = pick(r, [1, 2, 3]);
+  const targetParts = num * 2;
+  return {
+    ...base,
+    title: 'Pecahan Senilai Per 8',
+    totalParts: 8,
+    targetParts,
+    promptLabel: `${num}/4 = ?/8`,
+    unitEmoji: '🟦',
+    visual: 'bar',
+    intro: `Ada 8 bagian sama besar. Warnai bagian yang senilai dengan ${num}/4!`,
+    hint: `${num}/4 sama dengan ${targetParts}/8. Pilih ${targetParts} dari 8 bagian.`,
+  };
+}
+
+// ---------- Matematika: Pengukuran & Takaran ----------
+export function generateMeasureChallenge(difficulty: number, seed: number): MeasureChallenge {
+  const r = mulberry32(seed);
+  const phase = phaseOf(difficulty);
+  const base = {
+    id: `gen-meas-${seed}-${Math.round(difficulty)}`,
+    worldId: 'matematika',
+    skill: 'math-measure' as SkillTag,
+    difficulty,
+    curriculumPhase: phase,
+    kind: 'mathdata' as const,
+    subMode: 'measure' as const,
+    pillarTags: ['M', 'PS'] as ('M' | 'PS')[],
+  };
+
+  if (phase === 'F') {
+    const targetAmount = int(r, 2, 5);
+    return {
+      ...base,
+      title: 'Isi Gelas Air',
+      unit: 'gelas',
+      maxLevel: 6,
+      startAmount: 0,
+      targetAmount,
+      cups: [
+        { id: 'c1', label: '+1 gelas', amount: 1, icon: '🥛' },
+        { id: 'c2', label: '+2 gelas', amount: 2, icon: '🫗' },
+      ],
+      liquidColor: '#38bdf8',
+      goalEmoji: '💧',
+      intro: `Tuangkan air sampai tepat ${targetAmount} gelas di wadah!`,
+      hint: `Hitung tiap tuangan sampai garis ${targetAmount} gelas.`,
+    };
+  }
+
+  if (phase === 'A') {
+    const targetAmount = pick(r, [300, 400, 500, 600]);
+    return {
+      ...base,
+      title: 'Takar Air',
+      unit: 'ml',
+      maxLevel: 800,
+      startAmount: 0,
+      targetAmount,
+      cups: [
+        { id: 'c100', label: '+100 ml', amount: 100, icon: '🥛' },
+        { id: 'c200', label: '+200 ml', amount: 200, icon: '🫗' },
+      ],
+      liquidColor: '#38bdf8',
+      goalEmoji: '💧',
+      intro: `Tuangkan air sampai tepat ${targetAmount} ml di gelas ukur!`,
+      hint: `Gabungkan takaran 200 ml dan 100 ml hingga garis ${targetAmount} ml.`,
+    };
+  }
+
+  if (phase === 'B') {
+    const startAmount = pick(r, [100, 200]);
+    const targetAmount = pick(r, [450, 550, 650]);
+    return {
+      ...base,
+      title: 'Atur Takaran',
+      unit: 'ml',
+      maxLevel: 800,
+      startAmount,
+      targetAmount,
+      cups: [
+        { id: 'p200', label: '+200 ml', amount: 200, icon: '🫗' },
+        { id: 'p50', label: '+50 ml', amount: 50, icon: '🥛' },
+        { id: 'm100', label: '-100 ml', amount: -100, icon: '🚰' },
+      ],
+      liquidColor: '#60a5fa',
+      goalEmoji: '💧',
+      intro: `Wadah sudah terisi ${startAmount} ml. Atur sampai tepat ${targetAmount} ml!`,
+      hint: `Kamu bisa menambah (+200, +50) atau mengurangi (-100) agar pas ${targetAmount} ml.`,
+    };
+  }
+
+  const startAmount = pick(r, [150, 250]);
+  const targetAmount = pick(r, [525, 625, 725]);
+  return {
+    ...base,
+    title: 'Takaran Presisi',
+    unit: 'ml',
+    maxLevel: 900,
+    startAmount,
+    targetAmount,
+    cups: [
+      { id: 'p250', label: '+250 ml', amount: 250, icon: '🫗' },
+      { id: 'p75', label: '+75 ml', amount: 75, icon: '🥛' },
+      { id: 'm100', label: '-100 ml', amount: -100, icon: '🚰' },
+    ],
+    liquidColor: '#818cf8',
+    goalEmoji: '💧',
+    intro: `Wadah terisi ${startAmount} ml. Rencanakan langkah agar tepat ${targetAmount} ml!`,
+    hint: `Hitung selisih ${targetAmount} − ${startAmount}, lalu cari kombinasi takaran yang pas.`,
+  };
+}
+
+// ---------- Analisis Data & Grafik (Piktogram & Diagram Batang) ----------
+export function generateChartChallenge(difficulty: number, seed: number): ChartChallenge {
+  const r = mulberry32(seed);
+  const phase = phaseOf(difficulty);
+  const themes = [
+    {
+      title: 'Hasil Panen Kebun',
+      items: [
+        { id: 'apel', label: 'Apel', emoji: '🍎', color: '#f87171' },
+        { id: 'pisang', label: 'Pisang', emoji: '🍌', color: '#facc15' },
+        { id: 'anggur', label: 'Anggur', emoji: '🍇', color: '#a78bfa' },
+      ],
+    },
+    {
+      title: 'Koleksi Buku Kelas',
+      items: [
+        { id: 'cerita', label: 'Cerita', emoji: '📕', color: '#fb923c' },
+        { id: 'komik', label: 'Komik', emoji: '📗', color: '#34d399' },
+        { id: 'teka', label: 'Teka-teki', emoji: '📘', color: '#60a5fa' },
+      ],
+    },
+    {
+      title: 'Permainan Favorit',
+      items: [
+        { id: 'bola', label: 'Bola', emoji: '⚽', color: '#38bdf8' },
+        { id: 'sepeda', label: 'Sepeda', emoji: '🚲', color: '#fbbf24' },
+        { id: 'catur', label: 'Catur', emoji: '♟️', color: '#a78bfa' },
+      ],
+    },
+  ];
+  const theme = pick(r, themes);
+  const base = {
+    id: `gen-chart-${seed}-${Math.round(difficulty)}`,
+    worldId: 'bengkel',
+    skill: 'data-chart' as SkillTag,
+    difficulty,
+    curriculumPhase: phase,
+    kind: 'mathdata' as const,
+    subMode: 'chart' as const,
+    pillarTags: ['M', 'L', 'PS'] as ('M' | 'L' | 'PS')[],
+    chartTitle: theme.title,
+  };
+
+  if (phase === 'F') {
+    const vals = shuffle(r, [2, 4, 6]);
+    const bars = theme.items.map((it, i) => ({ ...it, value: vals[i] }));
+    const askMax = r() < 0.6;
+    const sorted = [...bars].sort((a, b) => (askMax ? b.value - a.value : a.value - b.value));
+    const ans = sorted[0];
+    return {
+      ...base,
+      title: 'Baca Piktogram',
+      showIcons: true,
+      bars,
+      question: askMax ? 'Mana yang PALING BANYAK?' : 'Mana yang PALING SEDIKIT?',
+      choices: bars.map((b) => ({ id: b.id, label: b.label, emoji: b.emoji })),
+      answerId: ans.id,
+      intro: 'Lihat gambar grafik! Pilih batang yang sesuai pertanyaan.',
+      hint: askMax ? 'Cari tumpukan gambar yang paling tinggi.' : 'Cari tumpukan gambar yang paling pendek.',
+    };
+  }
+
+  if (phase === 'A') {
+    const vals = shuffle(r, [3, 5, 7]);
+    const bars = theme.items.map((it, i) => ({ ...it, value: vals[i] }));
+    const target = pick(r, bars);
+    const numOpts = shuffle(r, [target.value, ...distractors(r, target.value, 3)]);
+    return {
+      ...base,
+      title: 'Hitung Data',
+      showIcons: true,
+      bars,
+      question: `Ada berapa banyak ${target.label} ${target.emoji}?`,
+      choices: numOpts.map((v) => ({ id: `n${v}`, label: String(v) })),
+      answerId: `n${target.value}`,
+      intro: 'Hitung data pada grafik lalu pilih angka yang benar!',
+      hint: `Hitung jumlah ikon pada batang ${target.label}.`,
+    };
+  }
+
+  const vals = phase === 'B' ? shuffle(r, [4, 7, 11]) : shuffle(r, [6, 10, 15]);
+  const bars = theme.items.map((it, i) => ({ ...it, value: vals[i] }));
+  const sorted = [...bars].sort((a, b) => b.value - a.value);
+  const askDiff = phase === 'B' || r() < 0.5;
+  if (askDiff) {
+    const diff = sorted[0].value - sorted[2].value;
+    const opts = shuffle(r, [diff, ...distractors(r, diff, 3)]);
+    return {
+      ...base,
+      title: 'Selisih Data',
+      showIcons: false,
+      bars,
+      question: `Berapa SELISIH ${sorted[0].label} dan ${sorted[2].label}?`,
+      choices: opts.map((v) => ({ id: `n${v}`, label: String(v) })),
+      answerId: `n${diff}`,
+      intro: 'Bandingkan batang tertinggi dan terendah untuk mencari selisihnya!',
+      hint: `Kurangkan ${sorted[0].value} − ${sorted[2].value} = berapa?`,
+    };
+  }
+  const total = bars.reduce((s, b) => s + b.value, 0);
+  const opts = shuffle(r, [total, ...distractors(r, total, 3)]);
+  return {
+    ...base,
+    title: 'Total Data Grafik',
+    showIcons: false,
+    bars,
+    question: 'Berapa TOTAL seluruh data pada grafik?',
+    choices: opts.map((v) => ({ id: `n${v}`, label: String(v) })),
+    answerId: `n${total}`,
+    intro: 'Jumlahkan seluruh nilai batang untuk mendapatkan total data!',
+    hint: `Hitung ${bars.map((b) => b.value).join(' + ')}.`,
+  };
+}
+
 // ---------- Adaptive entry point ----------
 export function generateAdaptiveChallenge(
   profile: PlayerSkillProfile,
@@ -793,8 +1260,20 @@ export function generateAdaptiveChallenge(
     case 'math-balance':
       ch = generateBalanceChallenge(difficulty, seed);
       break;
+    case 'math-fraction':
+      ch = generateFractionChallenge(difficulty, seed);
+      break;
+    case 'math-measure':
+      ch = generateMeasureChallenge(difficulty, seed);
+      break;
     case 'logic':
       ch = generateLogicChallenge(difficulty, seed);
+      break;
+    case 'data-chart':
+      ch = generateChartChallenge(difficulty, seed);
+      break;
+    case 'conditionals':
+      ch = generateConditionalChallenge(difficulty, seed);
       break;
     default:
       ch = { ...generateGridChallenge(difficulty, seed), skill };

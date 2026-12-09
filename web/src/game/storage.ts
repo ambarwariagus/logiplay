@@ -59,11 +59,22 @@ export function loadSkillProfile(): PlayerSkillProfile {
   try {
     const raw = localStorage.getItem(SKILLS_KEY);
     if (!raw) return fresh;
-    const parsed = JSON.parse(raw) as Partial<PlayerSkillProfile>;
-    if (parsed.schemaVersion !== 1 || typeof parsed.skills !== 'object' || !parsed.skills) return fresh;
+    const parsed = JSON.parse(raw) as Omit<Partial<PlayerSkillProfile>, 'schemaVersion'> & {
+      schemaVersion?: number;
+    };
+    if ((parsed.schemaVersion !== 1 && parsed.schemaVersion !== 2) || typeof parsed.skills !== 'object' || !parsed.skills) {
+      return fresh;
+    }
     for (const s of ALL_SKILLS) {
       const got = parsed.skills[s];
       if (got && typeof got.rating === 'number') fresh.skills[s] = { ...fresh.skills[s], ...got };
+    }
+    if (parsed.habits && typeof parsed.habits === 'object') {
+      fresh.habits = {
+        stepUsed: typeof parsed.habits.stepUsed === 'number' ? parsed.habits.stepUsed : 0,
+        selfRecovered: typeof parsed.habits.selfRecovered === 'number' ? parsed.habits.selfRecovered : 0,
+        optimalWins: typeof parsed.habits.optimalWins === 'number' ? parsed.habits.optimalWins : 0,
+      };
     }
     fresh.totalSolved = typeof parsed.totalSolved === 'number' ? parsed.totalSolved : 0;
     fresh.badges = Array.isArray(parsed.badges) ? parsed.badges.filter((b) => typeof b === 'string') : [];
