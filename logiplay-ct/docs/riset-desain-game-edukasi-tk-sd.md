@@ -27,13 +27,13 @@
 
 | Area | Kondisi | Berkas |
 | :--- | :--- | :--- |
-| Spesifikasi | PRD v1.1: 5 pulau × 10 level (MVP 25–30) | [PRD v1.1](../prd_aplikasi_web_game_edukasi_berpikir_komputasional_v1_1.md) |
-| Frontend | Vite + React + TS, PWA, IndexedDB, Web Speech `id-ID` | `web/src/` |
-| Mesin | Evaluator blok murni TS: `forward/left/right/repeat/if/call A,B`; kondisi `ahead-wall/gem/goal`; batas 5000 langkah, kedalaman panggilan 16 | [engine.ts](../web/src/game/engine.ts) |
-| Level | 18 level MVP (hardcoded), fase `TK/SD1/SD2` | [levels.ts](../web/src/game/levels.ts) |
-| Verifikasi | Pemeriksa solvability semua level | [engine.check.ts](../web/src/game/engine.check.ts) |
-| Penyimpanan | IndexedDB + antrean sinkron | [storage.ts](../web/src/game/storage.ts), [api.ts](../web/src/game/api.ts) |
-| Backend | Rust (Axum, SQLx, SQLite), opsional, **belum dikompilasi** | [main.rs](../server/src/main.rs) |
+| Spesifikasi | PRD v1.1: 5 pulau × 10 level (MVP 25–30) | [PRD v1.1](prd_aplikasi_web_game_edukasi_berpikir_komputasional_v1_1.md) |
+| Frontend | Vite + React + TS, PWA, IndexedDB, Web Speech `id-ID` | `src/` |
+| Mesin | Evaluator blok murni TS: `forward/left/right/repeat/if/call A,B`; kondisi `ahead-wall/gem/goal`; batas 5000 langkah, kedalaman panggilan 16 | [engine.ts](../src/game/engine.ts) |
+| Level | 18 level MVP (hardcoded), fase `TK/SD1/SD2` | [levels.ts](../src/game/levels.ts) |
+| Verifikasi | Pemeriksa solvability semua level | [engine.check.ts](../src/game/engine.check.ts) |
+| Penyimpanan | IndexedDB | [storage.ts](../src/game/storage.ts) |
+| Backend | Rust (Axum, SQLx, SQLite), opsional, **dihapus** | — |
 
 ### 1.3 Celah menuju visi baru
 
@@ -332,7 +332,7 @@ function selectNextChallenge(
 ### 6.5 Level terprosedur (generator) dan jaminan solvability
 
 - **Mengapa:** level hardcoded (18 level) tidak cukup untuk adaptasi dan latihan ulang; generator memberi variasi tak terbatas dalam batas kesulitan.
-- **Syarat wajib:** setiap level hasil generator **harus bisa diselesaikan** dan memiliki `optimal` yang diketahui. Perluas pendekatan [engine.check.ts](../web/src/game/engine.check.ts): generator membuat level lalu *solver* (BFS/DFS atas program blok) memverifikasi solvability dan menghitung `optimal`, atau generator membangun level *dari solusi* (mundur dari program yang sudah benar).
+- **Syarat wajib:** setiap level hasil generator **harus bisa diselesaikan** dan memiliki `optimal` yang diketahui. Perluas pendekatan [engine.check.ts](../src/game/engine.check.ts): generator membuat level lalu *solver* (BFS/DFS atas program blok) memverifikasi solvability dan menghitung `optimal`, atau generator membangun level *dari solusi* (mundur dari program yang sudah benar).
 - **Kalibrasi:** jalankan solver untuk memperkirakan rating awal (jumlah blok optimal, kedalaman loop/kondisi), lalu perbaiki dengan data telemetri (rasio sukses nyata).
 
 ---
@@ -343,12 +343,12 @@ function selectNextChallenge(
 
 | Area | Sekarang | Usulan |
 | :--- | :--- | :--- |
-| Mekanik | Satu mesin grid-robot di [engine.ts](../web/src/game/engine.ts) | Kontrak umum `ChallengeEngine` (`validate`, `run`, `score`) dengan beberapa implementasi: *GridAlgorithm* (ada), *PatternSequence*, *MathBalance* (timbangan/angka), *LogicSorter* (klasifikasi/kebenaran) |
-| Level | Array hardcoded di [levels.ts](../web/src/game/levels.ts) | Skema data per level (JSON/TS) + metadata `skills`, `difficulty`, `branch`; sebagian dihasilkan generator |
+| Mekanik | Satu mesin grid-robot di [engine.ts](../src/game/engine.ts) | Kontrak umum `ChallengeEngine` (`validate`, `run`, `score`) dengan beberapa implementasi: *GridAlgorithm* (ada), *PatternSequence*, *MathBalance* (timbangan/angka), *LogicSorter* (klasifikasi/kebenaran) |
+| Level | Array hardcoded di [levels.ts](../src/game/levels.ts) | Skema data per level (JSON/TS) + metadata `skills`, `difficulty`, `branch`; sebagian dihasilkan generator |
 | Adaptasi | Tidak ada | Modul baru `adaptive.ts` (Skill-Elo + guardrail) dan `generator.ts` (+ solver) |
-| Petualangan | Peta topik sederhana di [App.tsx](../web/src/App.tsx) | Modul `adventure.ts`: dunia, node, status, *story beat*, kosmetik yang bisa dibuka |
-| Penyimpanan | Progres level, antrean sinkron di [storage.ts](../web/src/game/storage.ts) | Tambah `PlayerSkillProfile` + migrasi `schemaVersion` |
-| Backend | [main.rs](../server/src/main.rs) (belum dikompilasi) | Tetap opsional; tambah telemetri agregat anonim untuk kalibrasi kesulitan; kompilasi dan uji dahulu |
+| Petualangan | Peta topik sederhana di [App.tsx](../src/App.tsx) | Modul `adventure.ts`: dunia, node, status, *story beat*, kosmetik yang bisa dibuka |
+| Penyimpanan | Progres level, antrean sinkron di [storage.ts](../src/game/storage.ts) | Tambah `PlayerSkillProfile` + migrasi `schemaVersion` |
+| Backend | Dihapus (sebelumnya Rust/Axum, belum dikompilasi) | Tetap opsional; tambah telemetri agregat anonim untuk kalibrasi kesulitan; kompilasi dan uji dahulu |
 | Pengujian | `engine.check.ts` (solvability) | Tambah uji solvability generator, uji unit Elo/guardrail, uji runtime per mekanik |
 
 > [!WARNING]
@@ -412,7 +412,7 @@ function selectNextChallenge(
 - Lightbot, codeSpark Academy, DragonBox, Prodigy Math, Kodable.
 
 **Dokumen internal**
-- [PRD v1.1](../prd_aplikasi_web_game_edukasi_berpikir_komputasional_v1_1.md) · [README](../README.md) · [engine.ts](../web/src/game/engine.ts) · [levels.ts](../web/src/game/levels.ts)
+- [PRD v1.1](prd_aplikasi_web_game_edukasi_berpikir_komputasional_v1_1.md) · [README](../../README.md) · [engine.ts](../src/game/engine.ts) · [levels.ts](../src/game/levels.ts)
 
 ---
 
