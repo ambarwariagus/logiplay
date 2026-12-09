@@ -1,4 +1,6 @@
 // Anonymous, offline-first progress storage (IndexedDB). No PII.
+import type { PlayerSkillProfile } from './adaptive.ts';
+import { ALL_SKILLS, createDefaultProfile } from './adaptive.ts';
 
 const DB_NAME = 'logiplay';
 const STORE = 'progress';
@@ -45,6 +47,72 @@ export async function saveStars(levelId: string, stars: number): Promise<void> {
     };
     get.onerror = () => reject(get.error);
   });
+}
+
+// ---- Adaptive skill profile, accessory, sound (local only, no PII) ----
+const SKILLS_KEY = 'logiplay_skills_v1';
+const ACCESSORY_KEY = 'logiplay_accessory';
+const SOUND_KEY = 'logiplay_sound';
+
+export function loadSkillProfile(): PlayerSkillProfile {
+  const fresh = createDefaultProfile();
+  try {
+    const raw = localStorage.getItem(SKILLS_KEY);
+    if (!raw) return fresh;
+    const parsed = JSON.parse(raw) as Partial<PlayerSkillProfile>;
+    if (parsed.schemaVersion !== 1 || typeof parsed.skills !== 'object' || !parsed.skills) return fresh;
+    for (const s of ALL_SKILLS) {
+      const got = parsed.skills[s];
+      if (got && typeof got.rating === 'number') fresh.skills[s] = { ...fresh.skills[s], ...got };
+    }
+    fresh.totalSolved = typeof parsed.totalSolved === 'number' ? parsed.totalSolved : 0;
+    fresh.badges = Array.isArray(parsed.badges) ? parsed.badges.filter((b) => typeof b === 'string') : [];
+    fresh.placementDone = !!parsed.placementDone;
+    fresh.lastSkill = parsed.lastSkill;
+    return fresh;
+  } catch {
+    return fresh;
+  }
+}
+
+export function saveSkillProfile(p: PlayerSkillProfile): void {
+  try {
+    localStorage.setItem(SKILLS_KEY, JSON.stringify(p));
+  } catch {
+    /* ignore */
+  }
+}
+
+export function getAccessory(): string {
+  try {
+    return localStorage.getItem(ACCESSORY_KEY) || 'none';
+  } catch {
+    return 'none';
+  }
+}
+
+export function setAccessory(id: string): void {
+  try {
+    localStorage.setItem(ACCESSORY_KEY, id);
+  } catch {
+    /* ignore */
+  }
+}
+
+export function getSoundEnabled(): boolean {
+  try {
+    return localStorage.getItem(SOUND_KEY) !== 'off';
+  } catch {
+    return true;
+  }
+}
+
+export function setSoundEnabled(on: boolean): void {
+  try {
+    localStorage.setItem(SOUND_KEY, on ? 'on' : 'off');
+  } catch {
+    /* ignore */
+  }
 }
 
 // ---- Anonymous session id + offline sync queue (no PII) ----

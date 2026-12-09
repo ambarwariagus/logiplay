@@ -1,5 +1,5 @@
 // Headless runtime smoke test: serves dist, drives Chrome via CDP,
-// and plays level 1 to a successful finish. Exits non-zero on failure.
+// and plays Grid CT, Pattern Bridge, Math Balance, Logic Sorter, and Adaptive Mode.
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -77,7 +77,6 @@ async function main() {
   let ws;
   const exceptions = [];
   try {
-    // Wait for the DevTools endpoint.
     let target;
     for (let i = 0; i < 100; i++) {
       try {
@@ -139,40 +138,85 @@ async function main() {
       throw new Error(`timeout waiting: ${expression}`);
     };
 
+    const returnToMap = async () => {
+      await evaluate(`document.querySelector('.success-actions .ctrl:not(.play)')?.click()`);
+      await waitFor(`document.querySelectorAll('.world-card').length === 6`);
+    };
+
     await send('Page.enable');
     await send('Runtime.enable');
     await send('Page.navigate', { url: `http://127.0.0.1:${PORT}${PREFIX}/` });
 
-    // Map renders: 18 level cards across 5 topics.
-    await waitFor(`document.querySelectorAll('.level-card').length === 18`);
-    const topics = await evaluate(`document.querySelectorAll('.topic-section').length`);
-    const avatars = await evaluate(`document.querySelectorAll('.avatar').length`);
-    console.log(`map: topics=${topics} levels=18 avatars=${avatars}`);
+    // 1. Adventure map renders 6 worlds, 33 curated levels, adaptive hero button.
+    await waitFor(`document.querySelectorAll('.level-card').length === 33`);
+    const worlds = await evaluate(`document.querySelectorAll('.world-card').length`);
+    const hasAdaptiveBtn = await evaluate(`!!document.querySelector('.adaptive-hero-btn')`);
+    console.log(`map: worlds=${worlds} levels=33 adaptiveBtn=${hasAdaptiveBtn}`);
+    if (worlds !== 6 || !hasAdaptiveBtn) throw new Error('map layout mismatch');
 
-    // Enter level 1.
-    await evaluate(`document.querySelectorAll('.level-card')[0].click()`);
+    // 2. Grid CT level 1 (t1-1) + verify every cell has uniform size regardless of icons/robot
+    await evaluate(`document.querySelector('[data-challenge-id="t1-1"]').click()`);
     await waitFor(`document.querySelectorAll('.palette .block-btn').length >= 1`);
-
-    // Add three "forward" blocks (level 1 palette has only forward).
+    const cellCheck = await evaluate(`(() => {
+      const rects = [...document.querySelectorAll('.board .cell')].map((el) => el.getBoundingClientRect());
+      const widths = rects.map((r) => r.width);
+      const heights = rects.map((r) => r.height);
+      const dw = Math.max(...widths) - Math.min(...widths);
+      const dh = Math.max(...heights) - Math.min(...heights);
+      return { count: rects.length, minW: Math.min(...widths), dw, dh };
+    })()`);
+    console.log(`grid cells: count=${cellCheck.count} minW=${cellCheck.minW.toFixed(1)} dw=${cellCheck.dw.toFixed(2)} dh=${cellCheck.dh.toFixed(2)}`);
+    if (cellCheck.minW < 20 || cellCheck.dw > 1 || cellCheck.dh > 1) {
+      throw new Error(`grid cells not uniform: ${JSON.stringify(cellCheck)}`);
+    }
     for (let i = 0; i < 3; i++) {
       await evaluate(`document.querySelectorAll('.palette .block-btn')[0].click()`);
-      await sleep(120);
+      await sleep(100);
     }
-    const blockCount = await evaluate(`document.querySelectorAll('.program .node').length`);
-    console.log(`program blocks: ${blockCount}`);
-
-    // Run and wait for the success overlay.
     await evaluate(`document.querySelector('.ctrl.play').click()`);
     await waitFor(`!!document.querySelector('.overlay')`, 10000);
+    const gridTitle = await evaluate(`document.querySelector('.success-title')?.textContent`);
+    const gridStars = await evaluate(`document.querySelectorAll('.success-card .star.on').length`);
+    console.log(`grid t1-1: title="${gridTitle}" stars=${gridStars}`);
+    if (gridTitle !== 'Hebat!' || gridStars !== 3) throw new Error('grid level 1 failed');
 
-    const title = await evaluate(`document.querySelector('.success-title')?.textContent`);
-    const stars = await evaluate(`document.querySelectorAll('.success-card .star.on').length`);
-    console.log(`success: title="${title}" stars=${stars}`);
+    // 3. Pattern Bridge level 1 (p-1)
+    await returnToMap();
+    await evaluate(`document.querySelector('[data-challenge-id="p-1"]').click()`);
+    await waitFor(`!!document.querySelector('[data-id="square-1"]')`);
+    await evaluate(`document.querySelector('[data-id="square-1"]').click()`);
+    await waitFor(`!!document.querySelector('.overlay')`, 8000);
+    console.log('pattern p-1: OK');
 
-    if (title !== 'Hebat!') throw new Error('success overlay missing "Hebat!"');
-    if (stars !== 3) throw new Error(`expected 3 stars, got ${stars}`);
+    // 4. Math Balance level 1 (b-1)
+    await returnToMap();
+    await evaluate(`document.querySelector('[data-challenge-id="b-1"]').click()`);
+    await waitFor(`!!document.querySelector('[data-value="2"]')`);
+    await evaluate(`document.querySelector('[data-value="2"]').click()`);
+    await waitFor(`!!document.querySelector('.overlay')`, 8000);
+    console.log('balance b-1: OK');
+
+    // 5. Logic Sort level 1 (l-1)
+    await returnToMap();
+    await evaluate(`document.querySelector('[data-challenge-id="l-1"]').click()`);
+    await waitFor(`!!document.querySelector('.logic-sort')`);
+    for (let i = 0; i < 4; i++) {
+      const targetBin = await evaluate(`document.querySelector('.logic-sort')?.getAttribute('data-target')`);
+      if (!targetBin) throw new Error('missing data-target on logic sort');
+      await evaluate(`document.querySelector('[data-bin="${targetBin}"]').click()`);
+      await sleep(150);
+    }
+    await waitFor(`!!document.querySelector('.overlay')`, 8000);
+    console.log('logic l-1: OK');
+
+    // 6. Adaptive Adventure Mode opens cleanly
+    await returnToMap();
+    await evaluate(`document.querySelector('.adaptive-hero-btn').click()`);
+    await waitFor(`document.querySelector('.play-screen')?.getAttribute('data-mode') === 'adaptive'`);
+    const adaptiveKind = await evaluate(`document.querySelector('.play-screen')?.getAttribute('data-kind')`);
+    console.log(`adaptive mode: opened kind=${adaptiveKind}`);
+
     if (exceptions.length > 0) throw new Error(`runtime exceptions: ${exceptions.join('; ')}`);
-
     console.log('RUNTIME OK');
   } finally {
     try {

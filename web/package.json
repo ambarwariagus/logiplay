@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
-    "check": "node src/game/engine.check.ts",
+    "check": "node src/game/engine.check.ts && node src/game/v2.check.ts",
     "test:runtime": "node scripts/runtime-check.mjs"
   },
   "dependencies": {

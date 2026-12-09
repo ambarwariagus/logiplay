@@ -1,23 +1,51 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Block, FunctionTable, RunResult } from './game/engine.ts';
 import { runProgram, starsFor } from './game/engine.ts';
-import { LEVELS } from './game/levels.ts';
 import { totalProgramBlocks } from './game/program.ts';
-import { loadProgress, saveStars, getAvatar, setAvatar } from './game/storage.ts';
+import type { Guardrail, PlayerSkillProfile } from './game/adaptive.ts';
+import { applyPlacement, ratingToRank, recordAttempt } from './game/adaptive.ts';
+import { generateAdaptiveChallenge } from './game/generator.ts';
+import {
+  ALL_CHALLENGES,
+  BADGES,
+  PLACEMENT_CHALLENGES,
+  worldOf,
+} from './game/adventure.ts';
+import type { Challenge, SkillTag } from './game/types.ts';
+import { PHASE_META } from './game/types.ts';
+import {
+  getAccessory,
+  getAvatar,
+  getSoundEnabled,
+  loadProgress,
+  loadSkillProfile,
+  saveSkillProfile,
+  saveStars,
+  setAccessory,
+  setAvatar,
+  setSoundEnabled,
+} from './game/storage.ts';
 import { enqueueAndSync, flushPending, pullProgress } from './game/api.ts';
 import { useSpeech } from './hooks/useSpeech.ts';
+import { useSound } from './hooks/useSound.ts';
+import AdventureMap from './components/AdventureMap.tsx';
+import MascotBar from './components/MascotBar.tsx';
 import Board from './components/Board.tsx';
 import ProgramEditor from './components/ProgramEditor.tsx';
+import BalanceGame from './components/BalanceGame.tsx';
+import PatternGame from './components/PatternGame.tsx';
+import LogicGame from './components/LogicGame.tsx';
 
-const TOPICS: Record<string, string> = {
-  urutan: 'Pulau Langkah — Urutan & Algoritma',
-  irama: 'Pulau Irama — Pola & Perulangan',
-  rakit: 'Pulau Rakit — Memecah Masalah',
-  saring: 'Pulau Saring — Saring & Kondisi',
-  bengkel: 'Pulau Bengkel — Detektif Kode',
-};
+type SessionMode = 'world' | 'adaptive' | 'placement';
 
-const AVATARS = ['🦊', '🐼', '🐸', '🐵', '🦁', '🐧', '🐯', '🐰'];
+interface SuccessMeta {
+  stars: number;
+  rankUp: boolean;
+  rankLabel?: string;
+  newBadges: string[];
+  guardrail: Guardrail;
+  placementSummary?: string;
+}
 
 function StarRow({ n }: { n: number }) {
   return (
@@ -31,22 +59,49 @@ function StarRow({ n }: { n: number }) {
   );
 }
 
+const BREAK_REMINDER_MS = 20 * 60 * 1000; // 20 minutes of active play
+
 export default function App() {
   const [progress, setProgress] = useState<Record<string, number>>({});
+  const [profile, setProfile] = useState<PlayerSkillProfile>(loadSkillProfile);
   const [avatar, setAvatarState] = useState<string>(getAvatar);
+  const [accessory, setAccessoryState] = useState<string>(getAccessory);
+  const [soundOn, setSoundOnState] = useState<boolean>(getSoundEnabled);
+
   const [view, setView] = useState<'map' | 'play'>('map');
-  const [levelIdx, setLevelIdx] = useState(0);
+  const [sessionMode, setSessionMode] = useState<SessionMode>('world');
+  const [adaptiveSkillFilter, setAdaptiveSkillFilter] = useState<SkillTag | undefined>(undefined);
+  const [challenge, setChallenge] = useState<Challenge>(ALL_CHALLENGES[0]);
+
+  // Placement state
+  const [placementIdx, setPlacementIdx] = useState(0);
+  const [placementResults, setPlacementResults] = useState<
+    { skill: SkillTag; difficulty: number; success: boolean }[]
+  >([]);
+
+  // Grid-specific state
   const [program, setProgram] = useState<Block[]>([]);
   const [functions, setFunctions] = useState<FunctionTable>({});
   const [result, setResult] = useState<RunResult | null>(null);
   const [cursor, setCursor] = useState(0);
   const [playing, setPlaying] = useState(false);
+
+  // Per-challenge UX & adaptive tracking
+  const [failCount, setFailCount] = useState(0);
+  const [hintsUsed, setHintsUsed] = useState(0);
+  const [hintVisible, setHintVisible] = useState(false);
+  const [idleAlert, setIdleAlert] = useState(false);
   const [idleTick, setIdleTick] = useState(0);
+  const [mascotMsg, setMascotMsg] = useState('');
   const [showSuccess, setShowSuccess] = useState(false);
+  const [successMeta, setSuccessMeta] = useState<SuccessMeta | null>(null);
+  const [showBreakReminder, setShowBreakReminder] = useState(false);
+  const startTsRef = useRef<number>(Date.now());
 
-  const { speak } = useSpeech();
-  const level = LEVELS[levelIdx];
+  const { speak } = useSpeech(soundOn);
+  const sfx = useSound(soundOn);
 
+  // Initial progress load + optional backend sync
   useEffect(() => {
     void (async () => {
       const local = await loadProgress();
@@ -71,6 +126,12 @@ export default function App() {
     return () => window.removeEventListener('online', onOnline);
   }, []);
 
+  // Healthy natural break reminder after 20 minutes of active session
+  useEffect(() => {
+    const t = window.setTimeout(() => setShowBreakReminder(true), BREAK_REMINDER_MS);
+    return () => window.clearTimeout(t);
+  }, []);
+
   const resetRun = useCallback(() => {
     setResult(null);
     setCursor(0);
@@ -78,211 +139,549 @@ export default function App() {
     setShowSuccess(false);
   }, []);
 
-  const bumpIdle = useCallback(() => setIdleTick((t) => t + 1), []);
+  const bumpIdle = useCallback(() => {
+    setIdleTick((t) => t + 1);
+    setIdleAlert(false);
+  }, []);
 
-  const finish = useCallback(
-    (res: RunResult) => {
-      if (res.success) {
-        const stars = starsFor(level, totalProgramBlocks(program, functions));
-        setProgress((p) => ({ ...p, [level.id]: Math.max(p[level.id] ?? 0, stars) }));
-        void saveStars(level.id, stars);
-        enqueueAndSync(level.id, stars);
-        speak('Hebat! Kamu berhasil!');
-        setShowSuccess(true);
-      } else if (res.collided) {
-        speak('Aduh, robot menabrak. Coba lagi ya!');
+  const openChallenge = useCallback(
+    (next: Challenge, mode: SessionMode) => {
+      setChallenge(next);
+      setSessionMode(mode);
+      if (next.kind === 'grid') {
+        setProgram(next.level.prefilled ? structuredClone(next.level.prefilled) : []);
+        setFunctions(
+          next.level.prefilledFunctions ? structuredClone(next.level.prefilledFunctions) : {},
+        );
       } else {
-        speak('Belum sampai tujuan. Coba lagi ya!');
+        setProgram([]);
+        setFunctions({});
       }
+      resetRun();
+      setFailCount(0);
+      setHintsUsed(0);
+      setHintVisible(false);
+      setIdleAlert(false);
+      setSuccessMeta(null);
+      setMascotMsg(next.intro);
+      startTsRef.current = Date.now();
+      setView('play');
+      speak(next.intro);
     },
-    [level, program, functions, speak],
+    [resetRun, speak],
   );
 
-  // Animate playback.
-  useEffect(() => {
-    if (!playing || !result) return;
-    const t = setTimeout(() => {
-      if (cursor < result.steps.length - 1) setCursor(cursor + 1);
-      else {
-        setPlaying(false);
-        finish(result);
-      }
-    }, 480);
-    return () => clearTimeout(t);
-  }, [playing, cursor, result, finish]);
-
-  // Idle hint after 12s of no interaction.
-  useEffect(() => {
-    if (view !== 'play' || playing || showSuccess) return;
-    const t = setTimeout(() => speak(level.hint), 12000);
-    return () => clearTimeout(t);
-  }, [view, playing, showSuccess, idleTick, level, speak]);
-
-  function startLevel(idx: number) {
-    if (idx < 0 || idx >= LEVELS.length) {
-      setView('map');
-      return;
-    }
-    setLevelIdx(idx);
-    const lv = LEVELS[idx];
-    setProgram(lv.prefilled ? structuredClone(lv.prefilled) : []);
-    setFunctions(lv.prefilledFunctions ? structuredClone(lv.prefilledFunctions) : {});
-    resetRun();
-    setView('play');
-    speak(LEVELS[idx].intro);
+  function handleSelectWorldChallenge(c: Challenge) {
+    sfx.tap();
+    setAdaptiveSkillFilter(undefined);
+    openChallenge(c, 'world');
   }
 
+  function handleStartAdaptive(skill?: SkillTag) {
+    sfx.tap();
+    setAdaptiveSkillFilter(skill);
+    const next = generateAdaptiveChallenge(profile, { skill });
+    openChallenge(next, 'adaptive');
+  }
+
+  function handleStartPlacement() {
+    sfx.tap();
+    setAdaptiveSkillFilter(undefined);
+    setPlacementIdx(0);
+    setPlacementResults([]);
+    openChallenge(PLACEMENT_CHALLENGES[0], 'placement');
+  }
+
+  function handleTryBridge() {
+    sfx.tap();
+    const bridge = generateAdaptiveChallenge(profile, {
+      skill: challenge.skill,
+      override: 'bridge',
+    });
+    openChallenge(bridge, 'adaptive');
+  }
+
+  const recordWrong = useCallback(
+    (msg?: string) => {
+      const nextFails = failCount + 1;
+      setFailCount(nextFails);
+      const res = recordAttempt(profile, {
+        challengeId: challenge.id,
+        skill: challenge.skill,
+        difficulty: challenge.difficulty,
+        success: false,
+        attempts: nextFails,
+        hintsUsed,
+        stars: 0,
+        activeMs: Date.now() - startTsRef.current,
+      });
+      setProfile(res.profile);
+      saveSkillProfile(res.profile);
+
+      if (nextFails >= 2) {
+        setHintVisible(true);
+        setMascotMsg(`Petunjuk: ${challenge.hint}`);
+        speak(challenge.hint);
+      } else if (msg) {
+        setMascotMsg(msg);
+        speak(msg);
+      }
+    },
+    [failCount, profile, challenge, hintsUsed, speak],
+  );
+
+  const handleSuccess = useCallback(
+    (stars: number, attemptsCount: number) => {
+      sfx.success();
+      if (sessionMode === 'placement') {
+        const nextResults = [
+          ...placementResults,
+          { skill: challenge.skill, difficulty: challenge.difficulty, success: attemptsCount <= 2 },
+        ];
+        setPlacementResults(nextResults);
+        if (placementIdx + 1 < PLACEMENT_CHALLENGES.length) {
+          const nextIdx = placementIdx + 1;
+          setPlacementIdx(nextIdx);
+          openChallenge(PLACEMENT_CHALLENGES[nextIdx], 'placement');
+          return;
+        }
+        const updated = applyPlacement(profile, nextResults);
+        setProfile(updated);
+        saveSkillProfile(updated);
+        const passed = nextResults.filter((r) => r.success).length;
+        const summary = `Tes selesai! ${passed} dari ${nextResults.length} tepat. Tantangan adaptif sudah disesuaikan untukmu!`;
+        setSuccessMeta({
+          stars: Math.max(1, passed),
+          rankUp: false,
+          newBadges: [],
+          guardrail: 'normal',
+          placementSummary: summary,
+        });
+        speak('Hebat! Tes cepat selesai!');
+        setShowSuccess(true);
+        return;
+      }
+
+      if (sessionMode === 'world') {
+        setProgress((p) => ({ ...p, [challenge.id]: Math.max(p[challenge.id] ?? 0, stars) }));
+        void saveStars(challenge.id, stars);
+        enqueueAndSync(challenge.id, stars);
+      }
+
+      const res = recordAttempt(profile, {
+        challengeId: challenge.id,
+        skill: challenge.skill,
+        difficulty: challenge.difficulty,
+        success: true,
+        attempts: attemptsCount,
+        hintsUsed,
+        stars,
+        activeMs: Date.now() - startTsRef.current,
+      });
+      setProfile(res.profile);
+      saveSkillProfile(res.profile);
+      const rank = ratingToRank(res.profile.skills[challenge.skill].rating);
+      setSuccessMeta({
+        stars,
+        rankUp: res.rankUp,
+        rankLabel: `${rank.icon} ${rank.label}`,
+        newBadges: res.newBadges,
+        guardrail: res.guardrail,
+      });
+      speak('Hebat! Kamu berhasil!');
+      setShowSuccess(true);
+    },
+    [
+      sfx,
+      sessionMode,
+      placementResults,
+      placementIdx,
+      challenge,
+      profile,
+      hintsUsed,
+      openChallenge,
+      speak,
+    ],
+  );
+
+  // Finish grid execution
+  const finishGrid = useCallback(
+    (res: RunResult) => {
+      if (challenge.kind !== 'grid') return;
+      if (res.success) {
+        const stars = starsFor(challenge.level, totalProgramBlocks(program, functions));
+        handleSuccess(stars, failCount + 1);
+      } else if (res.collided) {
+        sfx.oops();
+        recordWrong('Aduh, robot menabrak. Lihat blok yang disorot, coba perbaiki ya!');
+      } else {
+        sfx.oops();
+        recordWrong('Belum sampai tujuan. Coba tambah atau ubah bloknya ya!');
+      }
+    },
+    [challenge, program, functions, failCount, handleSuccess, sfx, recordWrong],
+  );
+
+  // Animate grid playback
+  useEffect(() => {
+    if (!playing || !result || challenge.kind !== 'grid') return;
+    const t = window.setTimeout(() => {
+      if (cursor < result.steps.length - 1) {
+        sfx.step();
+        setCursor(cursor + 1);
+      } else {
+        setPlaying(false);
+        finishGrid(result);
+      }
+    }, 450);
+    return () => window.clearTimeout(t);
+  }, [playing, cursor, result, challenge.kind, finishGrid, sfx]);
+
+  // Idle hint after 12s of no interaction
+  useEffect(() => {
+    if (view !== 'play' || playing || showSuccess) return;
+    const t = window.setTimeout(() => {
+      setIdleAlert(true);
+      setMascotMsg(challenge.hint);
+      speak(challenge.hint);
+    }, 12000);
+    return () => window.clearTimeout(t);
+  }, [view, playing, showSuccess, idleTick, challenge, speak]);
+
   function onEditorChange(nextProgram: Block[], nextFunctions: FunctionTable) {
+    sfx.tap();
     resetRun();
     setProgram(nextProgram);
     setFunctions(nextFunctions);
   }
 
-  function play() {
+  function playGrid() {
+    if (challenge.kind !== 'grid') return;
     bumpIdle();
+    sfx.tap();
     if (program.length === 0) {
+      setMascotMsg('Tambahkan blok dulu ya!');
       speak('Tambahkan blok dulu ya!');
       return;
     }
     setShowSuccess(false);
-    setResult(runProgram(level, program, functions));
+    setResult(runProgram(challenge.level, program, functions));
     setCursor(0);
     setPlaying(true);
   }
 
-  function step() {
+  function stepGrid() {
+    if (challenge.kind !== 'grid') return;
     bumpIdle();
+    sfx.tap();
     if (program.length === 0) {
+      setMascotMsg('Tambahkan blok dulu ya!');
       speak('Tambahkan blok dulu ya!');
       return;
     }
-    const res = result ?? runProgram(level, program, functions);
+    const res = result ?? runProgram(challenge.level, program, functions);
     if (!result) {
       setResult(res);
       setCursor(0);
       setPlaying(false);
     }
     const base = result ? cursor : 0;
-    if (base < res.steps.length - 1) setCursor(base + 1);
-    else if (!showSuccess) finish(res);
+    if (base < res.steps.length - 1) {
+      sfx.step();
+      setCursor(base + 1);
+    } else if (!showSuccess) {
+      finishGrid(res);
+    }
   }
 
-  function reset() {
+  function resetGrid() {
     bumpIdle();
+    sfx.tap();
     resetRun();
+  }
+
+  function handleShowHint() {
+    bumpIdle();
+    sfx.tap();
+    if (!hintVisible) setHintsUsed((h) => h + 1);
+    setHintVisible(true);
+    setMascotMsg(`Petunjuk: ${challenge.hint}`);
+    speak(challenge.hint);
+  }
+
+  function handleNextAfterSuccess() {
+    sfx.tap();
+    if (sessionMode === 'placement') {
+      const next = generateAdaptiveChallenge(profile);
+      openChallenge(next, 'adaptive');
+      return;
+    }
+    if (sessionMode === 'adaptive') {
+      const override = successMeta?.guardrail === 'stretch' ? 'stretch' : undefined;
+      const next = generateAdaptiveChallenge(profile, {
+        skill: adaptiveSkillFilter,
+        override,
+      });
+      openChallenge(next, 'adaptive');
+      return;
+    }
+    const w = worldOf(challenge);
+    if (w) {
+      const idx = w.challenges.findIndex((c) => c.id === challenge.id);
+      if (idx >= 0 && idx + 1 < w.challenges.length) {
+        openChallenge(w.challenges[idx + 1], 'world');
+        return;
+      }
+    }
+    setView('map');
   }
 
   if (view === 'map') {
     return (
-      <div className="screen map-screen">
-        <header className="topbar">
-          <h1>LogiPlay</h1>
-        </header>
-        <div className="avatar-row">
-          {AVATARS.map((a) => (
-            <button
-              key={a}
-              className={a === avatar ? 'avatar on' : 'avatar'}
-              onClick={() => {
-                setAvatar(a);
-                setAvatarState(a);
-              }}
-              aria-label={`Pilih avatar ${a}`}
-            >
-              {a}
+      <>
+        <AdventureMap
+          progress={progress}
+          profile={profile}
+          avatar={avatar}
+          accessory={accessory}
+          soundOn={soundOn}
+          onSelectChallenge={handleSelectWorldChallenge}
+          onStartAdaptive={handleStartAdaptive}
+          onStartPlacement={handleStartPlacement}
+          onChangeAvatar={(a) => {
+            sfx.tap();
+            setAvatar(a);
+            setAvatarState(a);
+          }}
+          onChangeAccessory={(id) => {
+            sfx.tap();
+            setAccessory(id);
+            setAccessoryState(id);
+          }}
+          onToggleSound={() => {
+            const next = !soundOn;
+            setSoundEnabled(next);
+            setSoundOnState(next);
+          }}
+        />
+        {showBreakReminder && (
+          <div className="break-banner" role="dialog" aria-label="Pengingat istirahat">
+            <span>😴 Sudah 20 menit bermain! Yuk rentangkan tangan dan istirahatkan mata sebentar.</span>
+            <button className="ctrl" onClick={() => setShowBreakReminder(false)}>
+              Siap!
             </button>
-          ))}
-        </div>
-        <div className="map-scroll">
-          {Object.entries(TOPICS).map(([tid, title]) => {
-            const items = LEVELS.map((lv, i) => ({ lv, i })).filter((x) => x.lv.topicId === tid);
-            if (items.length === 0) return null;
-            return (
-              <section key={tid} className="topic-section">
-                <h2 className="topic-title">{title}</h2>
-                <div className="level-grid">
-                  {items.map(({ lv, i }) => (
-                    <button key={lv.id} className="level-card" onClick={() => startLevel(i)}>
-                      <span className="level-num">{i + 1}</span>
-                      <span className="level-name">{lv.title}</span>
-                      <StarRow n={progress[lv.id] ?? 0} />
-                    </button>
-                  ))}
-                </div>
-              </section>
-            );
-          })}
-        </div>
-      </div>
+          </div>
+        )}
+      </>
     );
   }
 
-  const robot = result
-    ? result.steps[cursor].state
-    : { x: level.start.x, y: level.start.y, dir: level.start.dir };
-  const visited = result
-    ? new Set(result.steps.slice(0, cursor + 1).map((s) => `${s.state.x},${s.state.y}`))
-    : new Set<string>();
+  const gridLevel = challenge.kind === 'grid' ? challenge.level : null;
+  const robot =
+    gridLevel && result
+      ? result.steps[cursor].state
+      : gridLevel
+        ? { x: gridLevel.start.x, y: gridLevel.start.y, dir: gridLevel.start.dir }
+        : null;
+  const visited =
+    gridLevel && result
+      ? new Set(result.steps.slice(0, cursor + 1).map((s) => `${s.state.x},${s.state.y}`))
+      : new Set<string>();
   const activePath = result ? result.steps[cursor].path : [];
-  const collided = playing && !!result?.collided && cursor >= result.steps.length - 1;
+  const collided = !!result?.collided && cursor >= result.steps.length - 1;
+  const failPath = !playing && result && !result.success ? result.failPath : null;
+  const pulsePalette =
+    challenge.kind === 'grid' &&
+    ((challenge.id === 't1-1' && program.length === 0) || idleAlert);
+
+  const modeBadge =
+    sessionMode === 'placement'
+      ? `🚀 Tes Cepat (${placementIdx + 1}/${PLACEMENT_CHALLENGES.length})`
+      : sessionMode === 'adaptive'
+        ? `🧭 Adaptif · ${PHASE_META[challenge.curriculumPhase]}`
+        : `${challenge.isBoss ? '👑 Boss · ' : ''}${PHASE_META[challenge.curriculumPhase]}`;
 
   return (
-    <div className="screen play-screen">
+    <div className="screen play-screen" data-mode={sessionMode} data-kind={challenge.kind}>
       <header className="topbar">
-        <button className="icon-btn" onClick={() => setView('map')} aria-label="Kembali ke peta">
-          ⬅
-        </button>
-        <h1 className="level-title">{level.title}</h1>
         <button
           className="icon-btn"
-          onClick={() => speak(level.intro)}
-          aria-label="Ulangi instruksi suara"
+          onClick={() => {
+            sfx.tap();
+            setView('map');
+          }}
+          aria-label="Kembali ke peta"
         >
-          🔊
+          ⬅
+        </button>
+        <div className="title-stack">
+          <h1 className="level-title">{challenge.title}</h1>
+          <span className="mode-pill">{modeBadge}</span>
+        </div>
+        <button
+          className="icon-btn"
+          onClick={() => {
+            const next = !soundOn;
+            setSoundEnabled(next);
+            setSoundOnState(next);
+          }}
+          aria-label={soundOn ? 'Matikan suara' : 'Nyalakan suara'}
+        >
+          {soundOn ? '🔊' : '🔇'}
         </button>
       </header>
 
-      <div className="play-area">
-        <Board level={level} robot={robot} collided={collided} visited={visited} />
+      <MascotBar
+        avatar={avatar}
+        accessory={accessory}
+        message={mascotMsg}
+        hintBlink={idleAlert || failCount >= 2}
+        onRepeat={() => {
+          bumpIdle();
+          speak(mascotMsg || challenge.intro);
+        }}
+        onHint={handleShowHint}
+      />
 
-        <div className="panel">
-          <ProgramEditor
-            key={level.id}
-            level={level}
-            program={program}
-            functions={functions}
-            activePath={activePath}
-            onChange={onEditorChange}
-            onInteract={bumpIdle}
-          />
-          <div className="controls">
-            <button className="ctrl play" onClick={play} aria-label="Jalankan program">
-              ▶ Jalankan
-            </button>
-            <button className="ctrl" onClick={step} aria-label="Langkah demi langkah">
-              ⏭ Langkah
-            </button>
-            <button className="ctrl reset" onClick={reset} aria-label="Ulangi dari awal">
-              ↺ Ulangi
-            </button>
-          </div>
+      {failCount >= 3 && !showSuccess && sessionMode !== 'placement' && (
+        <div className="bridge-offer">
+          <span>Mau pemanasan yang lebih ringan dulu?</span>
+          <button className="bridge-btn" onClick={handleTryBridge}>
+            🌱 Coba Tantangan Pemanasan
+          </button>
         </div>
+      )}
+
+      <div className="play-area">
+        {challenge.kind === 'grid' && gridLevel && robot && (
+          <>
+            <Board level={gridLevel} robot={robot} collided={collided} visited={visited} />
+            <div className="panel">
+              <ProgramEditor
+                key={challenge.id}
+                level={gridLevel}
+                program={program}
+                functions={functions}
+                activePath={activePath}
+                failPath={failPath}
+                pulsePalette={pulsePalette}
+                onChange={onEditorChange}
+                onInteract={bumpIdle}
+              />
+              <div className="controls">
+                <button className="ctrl play" onClick={playGrid} aria-label="Jalankan program">
+                  ▶ Jalankan
+                </button>
+                <button className="ctrl" onClick={stepGrid} aria-label="Langkah demi langkah">
+                  ⏭ Langkah
+                </button>
+                <button className="ctrl reset" onClick={resetGrid} aria-label="Ulangi dari awal">
+                  ↺ Ulangi
+                </button>
+              </div>
+            </div>
+          </>
+        )}
+
+        {challenge.kind === 'balance' && (
+          <BalanceGame
+            key={challenge.id}
+            challenge={challenge}
+            avatar={avatar}
+            sfx={sfx}
+            onWrong={() => {
+              bumpIdle();
+              recordWrong();
+            }}
+            onComplete={(wrong) => {
+              const stars = wrong === 0 && hintsUsed === 0 ? 3 : wrong <= 1 ? 2 : 1;
+              handleSuccess(stars, wrong + 1);
+            }}
+          />
+        )}
+
+        {challenge.kind === 'pattern' && (
+          <PatternGame
+            key={challenge.id}
+            challenge={challenge}
+            avatar={avatar}
+            sfx={sfx}
+            onWrong={() => {
+              bumpIdle();
+              recordWrong();
+            }}
+            onComplete={(wrong) => {
+              const stars = wrong === 0 && hintsUsed === 0 ? 3 : wrong <= 1 ? 2 : 1;
+              handleSuccess(stars, wrong + 1);
+            }}
+          />
+        )}
+
+        {challenge.kind === 'logic' && (
+          <LogicGame
+            key={challenge.id}
+            challenge={challenge}
+            avatar={avatar}
+            sfx={sfx}
+            onWrong={() => {
+              bumpIdle();
+              recordWrong();
+            }}
+            onComplete={(wrong) => {
+              const stars = wrong === 0 && hintsUsed === 0 ? 3 : wrong <= 1 ? 2 : 1;
+              handleSuccess(stars, wrong + 1);
+            }}
+          />
+        )}
       </div>
 
-      {showSuccess && (
+      {showSuccess && successMeta && (
         <div className="overlay">
           <div className="success-card">
             <div className="success-title">Hebat!</div>
-            <StarRow n={starsFor(level, totalProgramBlocks(program, functions))} />
+            <StarRow n={successMeta.stars} />
+            {successMeta.placementSummary && (
+              <p className="success-note">{successMeta.placementSummary}</p>
+            )}
+            {successMeta.rankUp && successMeta.rankLabel && (
+              <div className="rank-up-pill">🎉 Naik Jenjang: {successMeta.rankLabel}!</div>
+            )}
+            {successMeta.newBadges.length > 0 && (
+              <div className="new-badges">
+                {successMeta.newBadges.map((id) => {
+                  const b = BADGES.find((x) => x.id === id);
+                  return b ? (
+                    <span key={id} className="new-badge-pill">
+                      {b.icon} Stiker Baru: {b.title}
+                    </span>
+                  ) : null;
+                })}
+              </div>
+            )}
             <div className="success-actions">
-              <button className="ctrl play" onClick={() => startLevel(levelIdx + 1)}>
-                {levelIdx + 1 < LEVELS.length ? 'Lanjut ▶' : 'Selesai'}
+              <button className="ctrl play" onClick={handleNextAfterSuccess}>
+                {sessionMode === 'adaptive' ? 'Tantangan Berikutnya ▶' : 'Lanjut ▶'}
               </button>
-              <button className="ctrl" onClick={() => setView('map')}>
+              <button
+                className="ctrl"
+                onClick={() => {
+                  sfx.tap();
+                  setView('map');
+                }}
+              >
                 Peta
               </button>
             </div>
           </div>
+        </div>
+      )}
+
+      {showBreakReminder && (
+        <div className="break-banner" role="dialog" aria-label="Pengingat istirahat">
+          <span>😴 Sudah 20 menit bermain! Yuk rentangkan tangan dan istirahatkan mata sebentar.</span>
+          <button className="ctrl" onClick={() => setShowBreakReminder(false)}>
+            Siap!
+          </button>
         </div>
       )}
     </div>

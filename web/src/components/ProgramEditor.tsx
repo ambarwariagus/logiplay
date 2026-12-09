@@ -41,6 +41,10 @@ interface Props {
   program: Block[];
   functions: FunctionTable;
   activePath: number[];
+  /** Path of the block that caused the last failure (highlighted so the child can debug). */
+  failPath?: number[] | null;
+  /** Gently pulse the first palette block (onboarding / idle nudge). */
+  pulsePalette?: boolean;
   onChange: (program: Block[], functions: FunctionTable) => void;
   onInteract: () => void;
 }
@@ -50,6 +54,8 @@ export default function ProgramEditor({
   program,
   functions,
   activePath,
+  failPath = null,
+  pulsePalette = false,
   onChange,
   onInteract,
 }: Props) {
@@ -92,11 +98,16 @@ export default function ProgramEditor({
   }
 
   const activeKey = activePath.join('.');
+  const failKey = failPath ? failPath.join('.') : null;
   const focusKey = effFocus.join('.');
+
+  function kindClass(b: Block): string {
+    return b.type === 'call' ? `kind-call${b.fn}` : `kind-${b.type}`;
+  }
 
   function renderList(items: Block[], prefix: number[], depth: number): ReactNode {
     if (items.length === 0) {
-      return <div className="empty-slot">kosong — ketuk blok di bawah</div>;
+      return <div className="empty-slot">kosong — ketuk blok di bawah 👇</div>;
     }
     return items.map((b, i) => {
       const path = [...prefix, i];
@@ -105,7 +116,7 @@ export default function ProgramEditor({
       const focused = container && key === focusKey;
       return (
         <div
-          className={`node${key === activeKey ? ' active-node' : ''}${focused ? ' focused-node' : ''}`}
+          className={`node ${kindClass(b)}${key === activeKey ? ' active-node' : ''}${focused ? ' focused-node' : ''}${key === failKey ? ' fail-node' : ''}`}
           key={key}
           style={{ marginLeft: depth * 12 }}
         >
@@ -179,10 +190,10 @@ export default function ProgramEditor({
       <div className="program">{renderList(list, [], 0)}</div>
 
       <div className="palette">
-        {level.palette.map((kind) => (
+        {level.palette.map((kind, idx) => (
           <button
             key={kind}
-            className="block-btn"
+            className={`block-btn kind-${kind}${pulsePalette && idx === 0 ? ' pulse' : ''}`}
             onClick={() => add(kind)}
             aria-label={`Tambah blok ${BLOCK_META[kind].label}`}
           >
